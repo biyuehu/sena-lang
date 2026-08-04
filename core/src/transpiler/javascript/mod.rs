@@ -273,7 +273,8 @@ impl JavaScriptGenerator {
         guard: &CheckedExpr,
     ) -> String {
         let expr_str = self.generate_expression(expr);
-        let guard = match guard {
+
+        let guard_str = match guard {
             CheckedExpr::Literal {
                 value: Literal::Bool(true),
                 ..
@@ -282,23 +283,23 @@ impl JavaScriptGenerator {
         };
 
         match pattern {
-            Pattern::Ident(_) => {
-                // if name == "_" {
-                "true".to_string()
-                // } else {
-                // format!("true")
-                // }
+            Pattern::Ident(name) => {
+                // 关键修复：Nil、Nothing、Just、Cons 等大写开头的都是 unit/构造器
+                if name == "_" || name.chars().next().map_or(false, |c| c.is_uppercase()) {
+                    format!("{}.value_tag === \"{}\"{}", expr_str, name, guard_str)
+                } else {
+                    format!("true{}", guard_str)
+                }
             }
             Pattern::Literal(value) => {
                 let literal_str = self.generate_literal(value);
-                let condition = format!("{} === {}", expr_str, literal_str);
-                format!("{}{}", condition, guard)
+                format!("{} === {}{}", expr_str, literal_str, guard_str)
             }
             Pattern::ADTConstructor { name, args } => {
                 let tag_check = format!("{}.value_tag === \"{}\"", expr_str, name);
 
                 if args.is_empty() {
-                    format!("{}{}", tag_check, guard)
+                    format!("{}{}", tag_check, guard_str)
                 } else {
                     let mut conditions = vec![tag_check];
                     let mut bindings = Vec::new();
@@ -312,7 +313,6 @@ impl JavaScriptGenerator {
                                     expr_str,
                                     i
                                 ));
-                                // bindings.push((self.sanitize_identifier(name), i));
                             }
                             Pattern::Literal(value) => {
                                 let param_check = format!(
@@ -336,7 +336,6 @@ impl JavaScriptGenerator {
                                     value: Literal::Bool(true),
                                     type_annotation: TypeObject::Any,
                                 };
-
                                 let temp_expr = CheckedExpr::Internal {
                                     value: nested_expr_str,
                                     type_annotation: TypeObject::Any,
@@ -355,35 +354,67 @@ impl JavaScriptGenerator {
 
                     let full_condition = conditions.join(" && ");
                     if bindings.is_empty() {
-                        format!("{}{}", full_condition, guard)
+                        format!("{}{}", full_condition, guard_str)
                     } else {
-                        // let mut bindings_left = vec![];
-                        // let mut should_index = 0;
-                        // for (name, index) in bindings {
-                        //     let distance = index - should_index;
-                        //     // if distance > 0 {
-                        //     for _ in 0..distance {
-                        //         bindings_left.push(" ".to_string());
-                        //     }
-                        //     bindings_left.push(name);
-                        //     should_index = index + 1;
-                        //     // }
-                        // }
-                        // format!(
-                        //     "{}__BINDINGS__const [{}] = {}.value;",
-                        //     final_condition,
-                        //     bindings_left.join(", "),
-                        //     expr_str
-                        // )
                         format!(
                             "({} && (() => {{ {}; return true; }})()){}",
                             full_condition,
                             bindings.join("; "),
-                            guard
+                            guard_str
                         )
                     }
                 }
             }
+        }
+    }
+
+    fn generate_pattern_match(&mut self, expr: &CheckedExpr, cases: &[CheckedCase]) -> String {
+        let raw_str = self.generate_expression(expr);
+
+        let is_simple = matches!(
+            expr,
+            CheckedExpr::Ident { .. } | CheckedExpr::Literal { .. }
+        );
+
+        let (scrutinee_expr, wrapper): (CheckedExpr, Option<String>) = if is_simple {
+            (expr.clone(), None)
+        } else {
+            self.match_counter += 1;
+            let temp = format!("_s{}", self.match_counter);
+            let temp_expr = CheckedExpr::Ident {
+                value: temp.clone(),
+                type_annotation: TypeObject::Any,
+            };
+            (
+                temp_expr,
+                Some(format!("(({}) => ___BODY___)({})", temp, raw_str)),
+            )
+        };
+
+        if cases.is_empty() {
+            return "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()"
+                .to_string();
+        }
+
+        let mut parts = Vec::new();
+
+        for case in cases {
+            let body = self.generate_expression(&case.body);
+            let condition =
+                self.generate_pattern_guard(&scrutinee_expr, &case.pattern, &case.guard);
+            parts.push(format!("{} ? {}", condition, body));
+        }
+
+        // 永远保留 exhaustive 检查（安全）
+        parts.push(
+            "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()".to_string(),
+        );
+
+        let body = parts.join(" :\n  ");
+
+        match wrapper {
+            Some(w) => w.replace("___BODY___", &body),
+            None => body,
         }
     }
 }
@@ -546,28 +577,29 @@ impl CodeGenerator for JavaScriptGenerator {
             )
         };
 
-        let mut conditions = Vec::new();
+        if cases.is_empty() {
+            return "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()"
+                .to_string();
+        }
+
+        let mut parts = Vec::new();
+
+        // 所有用户定义的 case 都生成 “condition ? body”
         for case in cases {
             let body = self.generate_expression(&case.body);
             let condition =
                 self.generate_pattern_guard(&scrutinee_expr, &case.pattern, &case.guard);
-            let split: Vec<&str> = condition.split("__BINDINGS__").collect();
-            conditions.push(if split.len() == 1 {
-                format!("{} ? {}", condition, body)
-            } else {
-                let condition = split[0];
-                let bindings = split[1];
-                format!(
-                    "{} ? (() => {{ {}; return {}; }})()",
-                    condition, bindings, body
-                )
-            });
+            parts.push(format!("{} ? {}", condition, body));
         }
-        conditions.push(
+
+        // 最后永远加上 exhaustive check（安全 + 语法正确）
+        parts.push(
             "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()".to_string(),
         );
 
-        let body = conditions.join(" :\n  ");
+        // 用 “ :” 连接 → 形成合法的链式三元表达式
+        let body = parts.join(" :\n  ");
+
         match wrapper {
             Some(w) => w.replace("___BODY___", &body),
             None => body,
