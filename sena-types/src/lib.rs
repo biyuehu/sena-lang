@@ -1235,6 +1235,11 @@ impl TypeChecker {
     }
     let first_ty = registry.expand_alias(&state.apply_subs(&types[0]).normalize());
     let rest = &types[1..];
+    let default_rows: Vec<Vec<Pattern>> = rows
+      .iter()
+      .filter(|r| matches!(r[0], Pattern::Wildcard | Pattern::Ident(_)))
+      .map(|r| r[1..].to_vec())
+      .collect();
     // Algebraic data type: every constructor must be covered; an empty ADT
     // is exhaustively matched by zero arms.
     if let Some(name) = Self::adt_head(&first_ty) {
@@ -1245,36 +1250,49 @@ impl TypeChecker {
       {
         let instance_args = Self::adt_args(&first_ty);
         for (cname, fields) in constructors {
-          let field_tys: Vec<Type> = fields
+          let explicit: Vec<Vec<Pattern>> = rows
             .iter()
-            .map(|f| {
-              let mut ft = f.clone();
-              for ((pname, _), arg) in params.iter().zip(instance_args.iter()) {
-                ft = ft.subst_type(pname, arg);
-              }
-              ft
-            })
-            .collect();
-          let mut spec: Vec<Vec<Pattern>> = Vec::new();
-          for r in rows {
-            match &r[0] {
+            .filter_map(|r| match &r[0] {
               Pattern::Constructor(pname, args) if pname == cname => {
                 let mut row = args.clone();
                 row.extend_from_slice(&r[1..]);
-                spec.push(row);
+                Some(row)
               }
-              Pattern::Wildcard | Pattern::Ident(_) => {
-                let mut row = vec![Pattern::Wildcard; fields.len()];
-                row.extend_from_slice(&r[1..]);
-                spec.push(row);
-              }
-              _ => {}
+              _ => None,
+            })
+            .collect();
+          if explicit.is_empty() {
+            // Covered only by catch-all rows: they cover this constructor's
+            // fields entirely, so only the remaining columns need checking.
+            // This is what makes exhaustiveness terminate on recursive types.
+            if default_rows.is_empty() {
+              return Ok(false);
             }
-          }
-          let mut tys = field_tys;
-          tys.extend_from_slice(rest);
-          if !Self::matrix_exhaustive(&tys, &spec, registry, state)? {
-            return Ok(false);
+            if !Self::matrix_exhaustive(rest, &default_rows, registry, state)? {
+              return Ok(false);
+            }
+          } else {
+            let field_tys: Vec<Type> = fields
+              .iter()
+              .map(|f| {
+                let mut ft = f.clone();
+                for ((pname, _), arg) in params.iter().zip(instance_args.iter()) {
+                  ft = ft.subst_type(pname, arg);
+                }
+                ft
+              })
+              .collect();
+            let mut spec = explicit;
+            for dr in &default_rows {
+              let mut row = vec![Pattern::Wildcard; fields.len()];
+              row.extend_from_slice(dr);
+              spec.push(row);
+            }
+            let mut tys = field_tys;
+            tys.extend_from_slice(rest);
+            if !Self::matrix_exhaustive(&tys, &spec, registry, state)? {
+              return Ok(false);
+            }
           }
         }
         return Ok(true);
@@ -1283,11 +1301,6 @@ impl TypeChecker {
     if rows.is_empty() {
       return Ok(false);
     }
-    let default_rows: Vec<Vec<Pattern>> = rows
-      .iter()
-      .filter(|r| matches!(r[0], Pattern::Wildcard | Pattern::Ident(_)))
-      .map(|r| r[1..].to_vec())
-      .collect();
     // Bool: both literals must be covered.
     if matches!(&first_ty, Type::Con(n) if n == "Bool") {
       for b in [true, false] {
@@ -1461,17 +1474,61 @@ impl Interpreter {
 
   pub fn process_stmts(&mut self, stmts: &[Statement]) -> Result<Vec<Type>, String> {
     let mut results = Vec::new();
-    let mut group: Vec<Statement> = Vec::new();
+    let mut let_group: Vec<Statement> = Vec::new();
+    let mut type_group: Vec<Statement> = Vec::new();
     for stmt in stmts {
-      if matches!(stmt, Statement::Let { .. }) {
-        group.push(stmt.clone());
-      } else {
-        self.flush_let_group(&mut group, &mut results)?;
-        results.push(self.process(stmt.clone())?);
+      match stmt {
+        Statement::Let { .. } => {
+          self.flush_type_group(&mut type_group, &mut results)?;
+          let_group.push(stmt.clone());
+        }
+        Statement::Type { .. } => {
+          self.flush_let_group(&mut let_group, &mut results)?;
+          type_group.push(stmt.clone());
+        }
+        other => {
+          self.flush_let_group(&mut let_group, &mut results)?;
+          self.flush_type_group(&mut type_group, &mut results)?;
+          results.push(self.process(other.clone())?);
+        }
       }
     }
-    self.flush_let_group(&mut group, &mut results)?;
+    self.flush_let_group(&mut let_group, &mut results)?;
+    self.flush_type_group(&mut type_group, &mut results)?;
     Ok(results)
+  }
+
+  /// Consecutive type declarations form a mutually recursive group: register
+  /// all ADT headers first so cross-references resolve during field checking.
+  fn flush_type_group(
+    &mut self,
+    group: &mut Vec<Statement>,
+    results: &mut Vec<Type>,
+  ) -> Result<(), String> {
+    if group.is_empty() {
+      return Ok(());
+    }
+    for stmt in group.iter() {
+      if let Statement::Type {
+        name,
+        params,
+        annotation: None,
+        ..
+      } = stmt
+      {
+        self.checker.registry.register(
+          name.clone(),
+          TypeDecl::Adt {
+            params: params.clone(),
+            constructors: vec![],
+          },
+        );
+      }
+    }
+    for stmt in group.drain(..) {
+      results.push(self.process(stmt)?);
+    }
+    Ok(())
   }
 
   /// Consecutive top-level `let`s form a mutually recursive binding group
@@ -1584,6 +1641,15 @@ impl Interpreter {
       // No constructors injected for aliases.
     } else {
       // ── ADT branch ────────────────────────────────────────────────────
+      // Register the ADT header first so recursive field references (e.g.
+      // `List a = Nil | Cons a (List a)`) resolve during field kind-checking.
+      self.checker.registry.register(
+        name.clone(),
+        TypeDecl::Adt {
+          params: params.clone(),
+          constructors: vec![],
+        },
+      );
       let resolved_ctors = constructors
         .into_iter()
         .map(|(constructor_name, fields)| {
@@ -4104,6 +4170,195 @@ mod mutual_recursion_tests {
     assert_eq!(
       i.type_of_name("g").unwrap(),
       Type::arrow(Type::int(), Type::int())
+    );
+  }
+}
+#[cfg(test)]
+mod adt_feature_tests {
+  use super::*;
+  fn con(n: &str) -> Type {
+    Type::Con(n.into())
+  }
+  fn ident(n: &str) -> Expr {
+    Expr::Ident(n.into())
+  }
+  fn call(n: &str, args: Vec<Expr>) -> Expr {
+    Expr::Call {
+      callee: Box::new(ident(n)),
+      params: args,
+    }
+  }
+  fn int(n: i64) -> Expr {
+    Expr::Literal(Literal::Int(n))
+  }
+  fn adt(name: &str, params: Vec<(&str, Kind)>, ctors: Vec<(&str, Vec<Type>)>) -> Statement {
+    Statement::Type {
+      name: name.into(),
+      params: params.into_iter().map(|(n, k)| (n.into(), k)).collect(),
+      annotation: None,
+      constructors: ctors.into_iter().map(|(n, f)| (n.into(), f)).collect(),
+    }
+  }
+  #[test]
+  fn recursive_monomorphic_adt_nat() {
+    let mut i = Interpreter::new();
+    i.process(adt(
+      "Nat",
+      vec![],
+      vec![("Z", vec![]), ("S", vec![con("Nat")])],
+    ))
+    .unwrap();
+    assert_eq!(i.type_of(&call("S", vec![ident("Z")])).unwrap(), con("Nat"));
+    let e = Expr::Case {
+      scrutinee: Box::new(call("S", vec![ident("Z")])),
+      arms: vec![
+        (Pattern::Constructor("Z".into(), vec![]), int(0)),
+        (
+          Pattern::Constructor("S".into(), vec![Pattern::Ident("n".into())]),
+          int(1),
+        ),
+      ],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn recursive_generic_adt_list() {
+    let mut i = Interpreter::new();
+    i.process(adt(
+      "List",
+      vec![("a", Kind::Star)],
+      vec![
+        ("Nil", vec![]),
+        ("Cons", vec![con("a"), con("List").app(con("a"))]),
+      ],
+    ))
+    .unwrap();
+    let e = call("Cons", vec![int(1), call("Nil", vec![])]);
+    assert_eq!(i.type_of(&e).unwrap(), con("List").app(Type::int()));
+    let case = Expr::Case {
+      scrutinee: Box::new(e),
+      arms: vec![
+        (Pattern::Constructor("Nil".into(), vec![]), int(0)),
+        (
+          Pattern::Constructor(
+            "Cons".into(),
+            vec![Pattern::Ident("h".into()), Pattern::Ident("t".into())],
+          ),
+          ident("h"),
+        ),
+      ],
+    };
+    assert_eq!(i.type_of(&case).unwrap(), Type::int());
+  }
+  #[test]
+  fn recursive_generic_adt_tree_two_recursive_fields() {
+    let mut i = Interpreter::new();
+    let tree_a = con("Tree").app(con("a"));
+    i.process(adt(
+      "Tree",
+      vec![("a", Kind::Star)],
+      vec![
+        ("Leaf", vec![]),
+        ("Node", vec![tree_a.clone(), con("a"), tree_a]),
+      ],
+    ))
+    .unwrap();
+    let e = call(
+      "Node",
+      vec![call("Leaf", vec![]), int(1), call("Leaf", vec![])],
+    );
+    assert_eq!(i.type_of(&e).unwrap(), con("Tree").app(Type::int()));
+  }
+  #[test]
+  fn nested_generic_adt_maybe_list() {
+    let mut i = Interpreter::new();
+    i.process(adt(
+      "Maybe",
+      vec![("a", Kind::Star)],
+      vec![("Nothing", vec![]), ("Just", vec![con("a")])],
+    ))
+    .unwrap();
+    i.process(adt(
+      "List",
+      vec![("a", Kind::Star)],
+      vec![
+        ("Nil", vec![]),
+        ("Cons", vec![con("a"), con("List").app(con("a"))]),
+      ],
+    ))
+    .unwrap();
+    let e = call(
+      "Just",
+      vec![call("Cons", vec![int(1), call("Nil", vec![])])],
+    );
+    assert_eq!(
+      i.type_of(&e).unwrap(),
+      con("Maybe").app(con("List").app(Type::int()))
+    );
+  }
+  #[test]
+  fn generic_adt_two_params_either() {
+    let mut i = Interpreter::new();
+    i.process(adt(
+      "Either",
+      vec![("a", Kind::Star), ("b", Kind::Star)],
+      vec![("Left", vec![con("a")]), ("Right", vec![con("b")])],
+    ))
+    .unwrap();
+    let e = call("Right", vec![Expr::Literal(Literal::Bool(true))]);
+    // Right : ∀a b. b → Either a b; a stays unconstrained
+    assert!(matches!(i.type_of(&e).unwrap(), Type::App(_, _)));
+  }
+  #[test]
+  fn hkt_adt_parameter() {
+    let mut i = Interpreter::new();
+    i.process(adt(
+      "App",
+      vec![
+        ("f", Kind::arrow(Kind::Star, Kind::Star)),
+        ("a", Kind::Star),
+      ],
+      vec![("MkApp", vec![con("f").app(con("a"))])],
+    ))
+    .unwrap();
+    assert_eq!(
+      i.kind_of(&con("App")).unwrap(),
+      Kind::arrow(
+        Kind::arrow(Kind::Star, Kind::Star),
+        Kind::arrow(Kind::Star, Kind::Star)
+      )
+    );
+  }
+  #[test]
+  fn recursive_adt_non_exhaustive_case_fails() {
+    let mut i = Interpreter::new();
+    i.process(adt(
+      "Nat",
+      vec![],
+      vec![("Z", vec![]), ("S", vec![con("Nat")])],
+    ))
+    .unwrap();
+    let e = Expr::Case {
+      scrutinee: Box::new(ident("Z")),
+      arms: vec![(Pattern::Constructor("Z".into(), vec![]), int(0))],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn mutual_recursive_types() {
+    let mut i = Interpreter::new();
+    let stmts = vec![
+      adt("A", vec![], vec![("MkA", vec![con("B")])]),
+      adt("B", vec![], vec![("MkB", vec![con("A")])]),
+    ];
+    i.process_stmts(&stmts).unwrap();
+    assert_eq!(
+      i.type_of_name("MkA").unwrap(),
+      Type::arrow(con("B"), con("A"))
+    );
+    assert_eq!(
+      i.type_of_name("MkB").unwrap(),
+      Type::arrow(con("A"), con("B"))
     );
   }
 }
