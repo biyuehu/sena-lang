@@ -1,6 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 
-use sena::utils::{eval_code, get_checked_ast, parse_code, transpile_code, unsafe_eval_code};
+use sena_core::pipeline::{
+  eval_code, get_checked_ast, parse_code, transpile_code, unsafe_eval_code,
+};
 use sena_core::{
   checker::Checker,
   env::{new_checker_env, new_evaluator_env},

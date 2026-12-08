@@ -1,12 +1,12 @@
-use crate::utils::{
-  eval_code, get_checked_ast, parse_code, transpile_code, type_of_code, unsafe_eval_code,
-  RunningMode,
-};
+use crate::utils::{type_of_code, RunningMode};
 use sena_core::checker::Checker;
 use sena_core::env::{new_checker_env, new_evaluator_env};
 use sena_core::evaluator::object::{PrettyPrint, TypeInfo};
 use sena_core::evaluator::Evaluator;
 use sena_core::lexer::Lexer;
+use sena_core::pipeline::{
+  eval_code, get_checked_ast, parse_code, transpile_code, unsafe_eval_code,
+};
 use sena_types::Interpreter;
 use std::fs;
 use std::path::PathBuf;
