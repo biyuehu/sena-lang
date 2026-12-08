@@ -118,10 +118,18 @@ fn convert_expr(expr: OldExpr) -> sena_types::Expr {
       condition,
       then_branch,
       else_branch,
-    } => sena_types::Expr::If {
-      condition: Box::new(convert_expr(*condition)),
-      then_branch: Box::new(convert_expr(*then_branch)),
-      else_branch: Box::new(convert_expr(*else_branch)),
+    } => sena_types::Expr::Case {
+      scrutinee: Box::new(convert_expr(*condition)),
+      arms: vec![
+        (
+          sena_types::Pattern::Literal(sena_types::Literal::Bool(true)),
+          convert_expr(*then_branch),
+        ),
+        (
+          sena_types::Pattern::Literal(sena_types::Literal::Bool(false)),
+          convert_expr(*else_branch),
+        ),
+      ],
     },
 
     OldExpr::LetIn {

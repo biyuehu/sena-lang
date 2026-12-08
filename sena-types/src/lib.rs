@@ -403,6 +403,31 @@ impl TypeRegistry {
   pub fn get(&self, name: &str) -> Option<&TypeDecl> {
     self.declarations.get(name)
   }
+  /// Unfold type-alias constructors at the head so unification sees through
+  /// `type MyInt = Int`. Aliases are acyclic by declaration order.
+  pub fn expand_alias(&self, typ: &Type) -> Type {
+    let mut cur = typ.clone();
+    loop {
+      let next = match &cur {
+        Type::Con(name) => match self.get(name) {
+          Some(TypeDecl::Alias(body)) => body.clone(),
+          _ => return cur,
+        },
+        Type::App(f, a) => match f.as_ref() {
+          Type::Con(name) => match self.get(name) {
+            Some(TypeDecl::Alias(body)) => Type::App(Box::new(body.clone()), a.clone()).normalize(),
+            _ => return cur,
+          },
+          _ => return cur,
+        },
+        _ => return cur,
+      };
+      if next == cur {
+        return cur;
+      }
+      cur = next;
+    }
+  }
 
   /// Compute the kind of the type constructor from its parameter kinds.
   /// e.g. `[(a,*), (f,*→*)]` → `* → (* → *) → *`
@@ -572,6 +597,18 @@ impl KindEnv {
 }
 
 // ==============================================================================
+// Patterns
+// ==============================================================================
+/// Case patterns: wildcard, variable binding, literal, or ADT constructor
+/// with nested sub-patterns.
+#[derive(Clone, Debug)]
+pub enum Pattern {
+  Wildcard,
+  Ident(String),
+  Literal(Literal),
+  Constructor(String, Vec<Pattern>),
+}
+// ==============================================================================
 // Expressions
 // ==============================================================================
 #[derive(Clone, Debug)]
@@ -587,10 +624,10 @@ pub enum Expr {
     callee: Box<Expr>,
     params: Vec<Expr>,
   },
-  If {
-    condition: Box<Expr>,
-    then_branch: Box<Expr>,
-    else_branch: Box<Expr>,
+  /// Pattern matching: `case scrutinee of { pattern → body, … }`.
+  Case {
+    scrutinee: Box<Expr>,
+    arms: Vec<(Pattern, Expr)>,
   },
   /// System F — type abstraction: `Λα. e`. Produces `∀α. T(e)`.
   TypeLambda {
@@ -807,35 +844,29 @@ impl InferState {
 
   // ── Unification ──────────────────────────────────────────────────────────
 
-  fn unify(&mut self, t1: &Type, t2: &Type) -> Result<(), String> {
-    // Apply substitutions and beta-normalize before comparing.
-    let t1 = self.apply_subs(t1).normalize();
-    let t2 = self.apply_subs(t2).normalize();
-
+  fn unify(&mut self, t1: &Type, t2: &Type, registry: &TypeRegistry) -> Result<(), String> {
+    // Apply substitutions, beta-normalize, and unfold aliases before comparing.
+    let t1 = registry.expand_alias(&self.apply_subs(t1).normalize());
+    let t2 = registry.expand_alias(&self.apply_subs(t2).normalize());
     match (&t1, &t2) {
       (Type::Con(a), Type::Con(b)) if a == b => Ok(()),
-
       (Type::TypeVar(a), Type::TypeVar(b)) if a == b => Ok(()),
       (Type::TypeVar(a), Type::TypeVar(b)) => Err(format!(
         "Cannot unify rigid type variables '{}' and '{}'",
         a, b
       )),
-
-      (Type::Var(id), _) => self.bind_var(*id, &t2),
-      (_, Type::Var(id)) => self.bind_var(*id, &t1),
-
+      (Type::Var(id), _) => self.bind_var(*id, &t2, registry),
+      (_, Type::Var(id)) => self.bind_var(*id, &t1, registry),
       (Type::Arrow(p1, r1), Type::Arrow(p2, r2)) => {
         let (p1, r1, p2, r2) = (p1.clone(), r1.clone(), p2.clone(), r2.clone());
-        self.unify(&p1, &p2)?;
-        self.unify(&r1, &r2)
+        self.unify(&p1, &p2, registry)?;
+        self.unify(&r1, &r2, registry)
       }
-
       (Type::App(f1, a1), Type::App(f2, a2)) => {
         let (f1, a1, f2, a2) = (f1.clone(), a1.clone(), f2.clone(), a2.clone());
-        self.unify(&f1, &f2)?;
-        self.unify(&a1, &a2)
+        self.unify(&f1, &f2, registry)?;
+        self.unify(&a1, &a2, registry)
       }
-
       // ∀: kinds of binders must match, then unify bodies under a fresh Skolem.
       (Type::Forall(a, k1, b1), Type::Forall(b, k2, b2)) => {
         if k1 != k2 {
@@ -846,9 +877,8 @@ impl InferState {
           ));
         }
         let sk = self.fresh_skolem();
-        self.unify(&b1.subst_type(a, &sk), &b2.subst_type(b, &sk))
+        self.unify(&b1.subst_type(a, &sk), &b2.subst_type(b, &sk), registry)
       }
-
       // Λ: kinds must match, then unify bodies under a fresh Skolem.
       (
         Type::TypeAbs {
@@ -869,9 +899,8 @@ impl InferState {
           ));
         }
         let sk = self.fresh_skolem();
-        self.unify(&b1.subst_type(p1, &sk), &b2.subst_type(p2, &sk))
+        self.unify(&b1.subst_type(p1, &sk), &b2.subst_type(p2, &sk), registry)
       }
-
       _ => Err(format!(
         "Type mismatch: cannot unify\n    {}\nwith\n    {}",
         t1, t2
@@ -879,14 +908,14 @@ impl InferState {
     }
   }
 
-  fn bind_var(&mut self, id: usize, typ: &Type) -> Result<(), String> {
+  fn bind_var(&mut self, id: usize, typ: &Type, registry: &TypeRegistry) -> Result<(), String> {
     if let Type::Var(other) = typ {
       if *other == id {
         return Ok(());
       }
     }
     if let Some(existing) = self.substitutions.get(&id).cloned() {
-      return self.unify(&existing, typ);
+      return self.unify(&existing, typ, registry);
     }
     if self.occurs_in(id, typ) {
       return Err(format!("Occurs check: ?{} occurs in {}", id, typ));
@@ -914,9 +943,9 @@ impl InferState {
     }
   }
 
-  fn solve_constraints(&mut self) -> Result<(), String> {
+  fn solve_constraints(&mut self, registry: &TypeRegistry) -> Result<(), String> {
     for (t1, t2) in take(&mut self.constraints) {
-      self.unify(&t1, &t2)?;
+      self.unify(&t1, &t2, registry)?;
     }
     Ok(())
   }
@@ -979,19 +1008,9 @@ impl TypeChecker {
         Self::infer_call(callee, params, env, state, registry, kind_env)
       }
 
-      Expr::If {
-        condition,
-        then_branch,
-        else_branch,
-      } => Self::infer_if(
-        condition,
-        then_branch,
-        else_branch,
-        env,
-        state,
-        registry,
-        kind_env,
-      ),
+      Expr::Case { scrutinee, arms } => {
+        Self::infer_case(scrutinee, arms, env, state, registry, kind_env)
+      }
 
       // Λα. e — bind α in kind_env (kind *), infer body, wrap result in ∀(α:*).
       Expr::TypeLambda { type_param, body } => {
@@ -1123,21 +1142,198 @@ impl TypeChecker {
     Ok(cur)
   }
 
-  fn infer_if(
-    condition: &Expr,
-    then_branch: &Expr,
-    else_branch: &Expr,
+  fn infer_case(
+    scrutinee: &Expr,
+    arms: &[(Pattern, Expr)],
     env: &TypeEnv,
     state: &mut InferState,
     registry: &TypeRegistry,
     kind_env: &KindEnv,
   ) -> Result<Type, String> {
-    let cond_type = Self::infer(condition, env, state, registry, kind_env)?;
-    state.push_constraint(cond_type, Type::bool());
-    let then_type = Self::infer(then_branch, env, state, registry, kind_env)?;
-    let else_type = Self::infer(else_branch, env, state, registry, kind_env)?;
-    state.push_constraint(then_type.clone(), else_type);
-    Ok(then_type)
+    let scrut_type = Self::infer(scrutinee, env, state, registry, kind_env)?;
+    let result_type = state.fresh_var();
+    for (pattern, body) in arms {
+      let mut arm_env = TypeEnv::extend(env.clone());
+      Self::infer_pattern(pattern, &scrut_type, &mut arm_env, state, registry)?;
+      let body_type = Self::infer(body, &arm_env, state, registry, kind_env)?;
+      state.push_constraint(body_type, result_type.clone());
+    }
+    // Resolve so the scrutinee type is concrete for the exhaustiveness check.
+    state.solve_constraints(registry)?;
+    Self::check_exhaustive(&scrut_type, arms, registry, state)?;
+    Ok(result_type)
+  }
+
+  fn infer_pattern(
+    pattern: &Pattern,
+    scrut_type: &Type,
+    env: &mut TypeEnv,
+    state: &mut InferState,
+    registry: &TypeRegistry,
+  ) -> Result<(), String> {
+    match pattern {
+      Pattern::Wildcard => Ok(()),
+      Pattern::Ident(name) => {
+        env.insert(name.clone(), scrut_type.clone());
+        Ok(())
+      }
+      Pattern::Literal(literal) => {
+        let lit_type = Self::infer_literal(literal)?;
+        state.push_constraint(scrut_type.clone(), lit_type);
+        Ok(())
+      }
+      Pattern::Constructor(name, args) => {
+        let scheme = env
+          .get(name)
+          .ok_or_else(|| format!("Unknown constructor '{}'", name))?;
+        let mut cur = state.instantiate(&scheme);
+        for arg in args {
+          match cur {
+            Type::Arrow(field, rest) => {
+              Self::infer_pattern(arg, &field, env, state, registry)?;
+              cur = *rest;
+            }
+            _ => {
+              return Err(format!(
+                "Constructor '{}' applied to too many patterns",
+                name
+              ));
+            }
+          }
+        }
+        state.push_constraint(scrut_type.clone(), cur);
+        Ok(())
+      }
+    }
+  }
+
+  fn check_exhaustive(
+    scrut_type: &Type,
+    arms: &[(Pattern, Expr)],
+    registry: &TypeRegistry,
+    state: &mut InferState,
+  ) -> Result<(), String> {
+    let ty = registry.expand_alias(&state.apply_subs(scrut_type).normalize());
+    let rows: Vec<Vec<Pattern>> = arms.iter().map(|(p, _)| vec![p.clone()]).collect();
+    if Self::matrix_exhaustive(&[ty.clone()], &rows, registry, state)? {
+      Ok(())
+    } else {
+      Err(format!("Non-exhaustive patterns for type {}", ty))
+    }
+  }
+
+  /// Maranget-style exhaustiveness: specialize the pattern matrix by the
+  /// constructors of the first column's type, recursing on fields and rest.
+  fn matrix_exhaustive(
+    types: &[Type],
+    rows: &[Vec<Pattern>],
+    registry: &TypeRegistry,
+    state: &mut InferState,
+  ) -> Result<bool, String> {
+    if types.is_empty() {
+      return Ok(!rows.is_empty());
+    }
+    let first_ty = registry.expand_alias(&state.apply_subs(&types[0]).normalize());
+    let rest = &types[1..];
+    // Algebraic data type: every constructor must be covered; an empty ADT
+    // is exhaustively matched by zero arms.
+    if let Some(name) = Self::adt_head(&first_ty) {
+      if let Some(TypeDecl::Adt {
+        params,
+        constructors,
+      }) = registry.get(&name)
+      {
+        let instance_args = Self::adt_args(&first_ty);
+        for (cname, fields) in constructors {
+          let field_tys: Vec<Type> = fields
+            .iter()
+            .map(|f| {
+              let mut ft = f.clone();
+              for ((pname, _), arg) in params.iter().zip(instance_args.iter()) {
+                ft = ft.subst_type(pname, arg);
+              }
+              ft
+            })
+            .collect();
+          let mut spec: Vec<Vec<Pattern>> = Vec::new();
+          for r in rows {
+            match &r[0] {
+              Pattern::Constructor(pname, args) if pname == cname => {
+                let mut row = args.clone();
+                row.extend_from_slice(&r[1..]);
+                spec.push(row);
+              }
+              Pattern::Wildcard | Pattern::Ident(_) => {
+                let mut row = vec![Pattern::Wildcard; fields.len()];
+                row.extend_from_slice(&r[1..]);
+                spec.push(row);
+              }
+              _ => {}
+            }
+          }
+          let mut tys = field_tys;
+          tys.extend_from_slice(rest);
+          if !Self::matrix_exhaustive(&tys, &spec, registry, state)? {
+            return Ok(false);
+          }
+        }
+        return Ok(true);
+      }
+    }
+    if rows.is_empty() {
+      return Ok(false);
+    }
+    let default_rows: Vec<Vec<Pattern>> = rows
+      .iter()
+      .filter(|r| matches!(r[0], Pattern::Wildcard | Pattern::Ident(_)))
+      .map(|r| r[1..].to_vec())
+      .collect();
+    // Bool: both literals must be covered.
+    if matches!(&first_ty, Type::Con(n) if n == "Bool") {
+      for b in [true, false] {
+        let mut spec = default_rows.clone();
+        for r in rows {
+          if matches!(&r[0], Pattern::Literal(Literal::Bool(v)) if *v == b) {
+            spec.push(r[1..].to_vec());
+          }
+        }
+        if !Self::matrix_exhaustive(rest, &spec, registry, state)? {
+          return Ok(false);
+        }
+      }
+      return Ok(true);
+    }
+    // Unit: single value.
+    if matches!(&first_ty, Type::Con(n) if n == "Unit") {
+      let mut spec = default_rows.clone();
+      for r in rows {
+        if matches!(&r[0], Pattern::Literal(Literal::Unit)) {
+          spec.push(r[1..].to_vec());
+        }
+      }
+      return Self::matrix_exhaustive(rest, &spec, registry, state);
+    }
+    // Infinite or unresolved domain: only catch-all rows cover it.
+    Self::matrix_exhaustive(rest, &default_rows, registry, state)
+  }
+
+  fn adt_head(ty: &Type) -> Option<String> {
+    match ty {
+      Type::Con(name) => Some(name.clone()),
+      Type::App(f, _) => Self::adt_head(f),
+      _ => None,
+    }
+  }
+
+  fn adt_args(ty: &Type) -> Vec<Type> {
+    match ty {
+      Type::App(f, a) => {
+        let mut args = Self::adt_args(f);
+        args.push((**a).clone());
+        args
+      }
+      _ => Vec::new(),
+    }
   }
 
   fn infer_let(
@@ -1151,23 +1347,28 @@ impl TypeChecker {
     kind_env: &KindEnv,
   ) -> Result<Type, String> {
     let outer = take(&mut state.constraints);
+    // Implicit recursive let: bind the name monomorphically before inferring the
+    // value so the value may refer to itself; generalize afterwards for the body.
+    let mut rec_env = TypeEnv::extend(env.clone());
+    let mono = state.fresh_var();
+    rec_env.insert(name.to_string(), mono.clone());
 
     let poly_type = if let Some(annotation_type) = annotation {
       registry
         .check_kind(annotation_type, &Kind::Star, kind_env)
         .map_err(|e| format!("In let annotation for '{}': {}", name, e))?;
-      // Instantiate the annotation before constraining (fixes the
-      // `∀a. a → a  ~  ?0 → ?0` mismatch from the λ2 version).
       let instantiated = state.instantiate(annotation_type);
-      let inferred = Self::infer(value, env, state, registry, kind_env)?;
-      state.push_constraint(inferred, instantiated);
-      state.solve_constraints()?;
+      let inferred = Self::infer(value, &rec_env, state, registry, kind_env)?;
+      state.push_constraint(inferred, instantiated.clone());
+      state.push_constraint(mono, instantiated);
+      state.solve_constraints(registry)?;
       annotation_type.clone()
     } else {
-      let inferred = Self::infer(value, env, state, registry, kind_env)?;
-      state.solve_constraints()?;
+      let inferred = Self::infer(value, &rec_env, state, registry, kind_env)?;
+      state.push_constraint(mono.clone(), inferred);
+      state.solve_constraints(registry)?;
       let env_free = state.env_free_unification_vars(env);
-      state.generalize(&inferred, &env_free)
+      state.generalize(&mono, &env_free)
     };
 
     state.constraints = outer;
@@ -1181,7 +1382,7 @@ impl TypeChecker {
   pub fn type_of(&self, expr: &Expr) -> Result<Type, String> {
     let mut state = InferState::new();
     let typ = Self::infer(expr, &self.env, &mut state, &self.registry, &KindEnv::new())?;
-    state.solve_constraints()?;
+    state.solve_constraints(&self.registry)?;
     Ok(state.apply_subs(&typ))
   }
 
@@ -1189,7 +1390,7 @@ impl TypeChecker {
     let mut state = InferState::new();
     let actual = Self::infer(expr, &self.env, &mut state, &self.registry, &KindEnv::new())?;
     state.push_constraint(actual, expected.clone());
-    state.solve_constraints()
+    state.solve_constraints(&self.registry)
   }
 }
 
@@ -1259,7 +1460,6 @@ impl Interpreter {
   }
 
   pub fn process_stmts(&mut self, stmts: &[Statement]) -> Result<Vec<Type>, String> {
-    println!("Processing {:?} statements", stmts);
     stmts
       .iter()
       .map(|stmt| self.process(stmt.clone()))
@@ -1414,30 +1614,36 @@ impl Interpreter {
 
     let mut state = InferState::new();
     let outer = take(&mut state.constraints);
+    // Implicit recursive let (see TypeChecker::infer_let).
+    let mut rec_env = TypeEnv::extend(self.checker.env.clone());
+    let mono = state.fresh_var();
+    rec_env.insert(name.clone(), mono.clone());
 
     let poly_type = if let Some(ref annotation_type) = annotation {
       let instantiated = state.instantiate(annotation_type);
       let inferred = TypeChecker::infer(
         &value,
-        &self.checker.env,
+        &rec_env,
         &mut state,
         &self.checker.registry,
         &KindEnv::new(),
       )?;
-      state.push_constraint(inferred, instantiated);
-      state.solve_constraints()?;
+      state.push_constraint(inferred, instantiated.clone());
+      state.push_constraint(mono, instantiated);
+      state.solve_constraints(&self.checker.registry)?;
       annotation_type.clone()
     } else {
       let inferred = TypeChecker::infer(
         &value,
-        &self.checker.env,
+        &rec_env,
         &mut state,
         &self.checker.registry,
         &KindEnv::new(),
       )?;
-      state.solve_constraints()?;
+      state.push_constraint(mono.clone(), inferred);
+      state.solve_constraints(&self.checker.registry)?;
       let env_free = state.env_free_unification_vars(&self.checker.env);
-      state.generalize(&inferred, &env_free)
+      state.generalize(&mono, &env_free)
     };
 
     state.constraints = outer;
@@ -1537,10 +1743,18 @@ mod tests {
   #[test]
   fn test_conditional() {
     let c = TypeChecker::new();
-    let e = Expr::If {
-      condition: Box::new(Expr::Literal(Literal::Bool(true))),
-      then_branch: Box::new(Expr::Literal(Literal::Int(1))),
-      else_branch: Box::new(Expr::Literal(Literal::Int(2))),
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Bool(true))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Bool(true)),
+          Expr::Literal(Literal::Int(1)),
+        ),
+        (
+          Pattern::Literal(Literal::Bool(false)),
+          Expr::Literal(Literal::Int(2)),
+        ),
+      ],
     };
     assert_eq!(c.type_of(&e).unwrap(), Type::int());
   }
@@ -1576,10 +1790,18 @@ mod tests {
   #[test]
   fn test_branch_mismatch() {
     let c = TypeChecker::new();
-    let e = Expr::If {
-      condition: Box::new(Expr::Literal(Literal::Bool(true))),
-      then_branch: Box::new(Expr::Literal(Literal::Int(1))),
-      else_branch: Box::new(Expr::Literal(Literal::Bool(false))),
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Bool(true))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Bool(true)),
+          Expr::Literal(Literal::Int(1)),
+        ),
+        (
+          Pattern::Literal(Literal::Bool(false)),
+          Expr::Literal(Literal::Bool(false)),
+        ),
+      ],
     };
     assert!(c.type_of(&e).is_err());
   }
@@ -1705,19 +1927,27 @@ mod system_f_tests {
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
-      body: Box::new(Expr::If {
-        condition: Box::new(Expr::Call {
+      body: Box::new(Expr::Case {
+        scrutinee: Box::new(Expr::Call {
           callee: Box::new(Expr::Ident("id".to_string())),
           params: vec![Expr::Literal(Literal::Bool(true))],
         }),
-        then_branch: Box::new(Expr::Call {
-          callee: Box::new(Expr::Ident("id".to_string())),
-          params: vec![Expr::Literal(Literal::Int(1))],
-        }),
-        else_branch: Box::new(Expr::Call {
-          callee: Box::new(Expr::Ident("id".to_string())),
-          params: vec![Expr::Literal(Literal::Int(2))],
-        }),
+        arms: vec![
+          (
+            Pattern::Literal(Literal::Bool(true)),
+            Expr::Call {
+              callee: Box::new(Expr::Ident("id".to_string())),
+              params: vec![Expr::Literal(Literal::Int(1))],
+            },
+          ),
+          (
+            Pattern::Literal(Literal::Bool(false)),
+            Expr::Call {
+              callee: Box::new(Expr::Ident("id".to_string())),
+              params: vec![Expr::Literal(Literal::Int(2))],
+            },
+          ),
+        ],
       }),
     };
     assert_eq!(c.type_of(&e).unwrap(), Type::int());
@@ -1984,7 +2214,11 @@ mod normalize_tests {
       Box::new(Type::type_abs("a", Kind::Star, Type::type_var("a"))),
       Box::new(Type::int()),
     );
-    assert!(state.unify(&lhs, &Type::int()).is_ok());
+    assert!(
+      state
+        .unify(&lhs, &Type::int(), &TypeRegistry::new())
+        .is_ok()
+    );
   }
 }
 
@@ -2163,16 +2397,24 @@ mod statement_tests {
     );
 
     // Using id at two different types in a subsequent expression.
-    let expr = Expr::If {
-      condition: Box::new(Expr::Call {
+    let expr = Expr::Case {
+      scrutinee: Box::new(Expr::Call {
         callee: Box::new(Expr::Ident("id".to_string())),
         params: vec![Expr::Literal(Literal::Bool(true))],
       }),
-      then_branch: Box::new(Expr::Call {
-        callee: Box::new(Expr::Ident("id".to_string())),
-        params: vec![Expr::Literal(Literal::Int(1))],
-      }),
-      else_branch: Box::new(Expr::Literal(Literal::Int(0))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Bool(true)),
+          Expr::Call {
+            callee: Box::new(Expr::Ident("id".to_string())),
+            params: vec![Expr::Literal(Literal::Int(1))],
+          },
+        ),
+        (
+          Pattern::Literal(Literal::Bool(false)),
+          Expr::Literal(Literal::Int(0)),
+        ),
+      ],
     };
     assert_eq!(interpreter.type_of(&expr).unwrap(), Type::int());
   }
@@ -2505,7 +2747,7 @@ mod omega_tests {
         Box::new(Type::int()),
       )),
     );
-    assert!(state.unify(&t1, &t2).is_err());
+    assert!(state.unify(&t1, &t2, &TypeRegistry::new()).is_err());
   }
 
   #[test]
@@ -2961,11 +3203,19 @@ mod checker_coverage_tests {
     assert!(TypeChecker::new().type_of(&f).is_err());
   }
   #[test]
-  fn if_condition_must_be_bool() {
-    let e = Expr::If {
-      condition: Box::new(Expr::Literal(Literal::Int(1))),
-      then_branch: Box::new(Expr::Literal(Literal::Int(2))),
-      else_branch: Box::new(Expr::Literal(Literal::Int(3))),
+  fn case_bool_patterns_on_int_scrutinee_fails() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Int(1))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Bool(true)),
+          Expr::Literal(Literal::Int(2)),
+        ),
+        (
+          Pattern::Literal(Literal::Bool(false)),
+          Expr::Literal(Literal::Int(3)),
+        ),
+      ],
     };
     assert!(TypeChecker::new().type_of(&e).is_err());
   }
@@ -3234,5 +3484,428 @@ mod system_f_coverage_tests {
       typ: Box::new(Type::Con("Maybe".into())),
     };
     assert!(c.type_of(&e).is_err());
+  }
+}
+#[cfg(test)]
+mod recursion_alias_tests {
+  use super::*;
+  #[test]
+  fn recursive_let_binds_name_in_its_own_value() {
+    // let f = λx. f x in f — previously "Unbound variable f"
+    let e = Expr::Let {
+      name: "f".into(),
+      annotation: None,
+      value: Box::new(Expr::Lambda {
+        params: vec![("x".into(), None)],
+        body: Box::new(Expr::Call {
+          callee: Box::new(Expr::Ident("f".into())),
+          params: vec![Expr::Ident("x".into())],
+        }),
+        return_type: None,
+      }),
+      body: Box::new(Expr::Ident("f".into())),
+    };
+    assert!(TypeChecker::new().type_of(&e).is_ok());
+  }
+  #[test]
+  fn recursive_let_with_annotation_checks() {
+    let e = Expr::Let {
+      name: "f".into(),
+      annotation: Some(Type::arrow(Type::int(), Type::int())),
+      value: Box::new(Expr::Lambda {
+        params: vec![("n".into(), Some(Type::int()))],
+        body: Box::new(Expr::Call {
+          callee: Box::new(Expr::Ident("f".into())),
+          params: vec![Expr::Ident("n".into())],
+        }),
+        return_type: None,
+      }),
+      body: Box::new(Expr::Call {
+        callee: Box::new(Expr::Ident("f".into())),
+        params: vec![Expr::Literal(Literal::Int(0))],
+      }),
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn recursive_let_top_level_statement() {
+    let mut interp = Interpreter::new();
+    interp
+      .process(Statement::Let {
+        name: "loop".into(),
+        annotation: Some(Type::arrow(Type::int(), Type::int())),
+        value: Expr::Lambda {
+          params: vec![("n".into(), Some(Type::int()))],
+          body: Box::new(Expr::Call {
+            callee: Box::new(Expr::Ident("loop".into())),
+            params: vec![Expr::Ident("n".into())],
+          }),
+          return_type: None,
+        },
+      })
+      .unwrap();
+    assert_eq!(
+      interp.type_of_name("loop").unwrap(),
+      Type::arrow(Type::int(), Type::int())
+    );
+  }
+  #[test]
+  fn recursive_let_still_generalizes_for_body() {
+    let e = Expr::Let {
+      name: "id".into(),
+      annotation: None,
+      value: Box::new(Expr::Lambda {
+        params: vec![("x".into(), None)],
+        body: Box::new(Expr::Ident("x".into())),
+        return_type: None,
+      }),
+      body: Box::new(Expr::Call {
+        callee: Box::new(Expr::Ident("id".into())),
+        params: vec![Expr::Literal(Literal::Int(1))],
+      }),
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn alias_transparent_in_check() {
+    let mut c = TypeChecker::new();
+    c.registry
+      .register("MyInt".into(), TypeDecl::Alias(Type::int()));
+    c.define("x", Type::Con("MyInt".into()));
+    // x : MyInt must unify with Int (previously failed)
+    assert!(c.check(&Expr::Ident("x".into()), &Type::int()).is_ok());
+  }
+  #[test]
+  fn alias_transparent_in_let_annotation() {
+    let mut interp = Interpreter::new();
+    interp
+      .process(Statement::Type {
+        name: "MyInt".into(),
+        params: vec![],
+        annotation: Some(Type::int()),
+        constructors: vec![],
+      })
+      .unwrap();
+    interp
+      .process(Statement::Let {
+        name: "x".into(),
+        annotation: Some(Type::Con("MyInt".into())),
+        value: Expr::Literal(Literal::Int(1)),
+      })
+      .unwrap();
+    assert_eq!(interp.type_of_name("x").unwrap(), Type::Con("MyInt".into()));
+  }
+  #[test]
+  fn parameterized_alias_transparent() {
+    let mut c = TypeChecker::new();
+    c.registry.register(
+      "Id".into(),
+      TypeDecl::Alias(Type::type_abs("a", Kind::Star, Type::type_var("a"))),
+    );
+    let e = Expr::Annotation {
+      expr: Box::new(Expr::Literal(Literal::Int(1))),
+      ascribed_type: Type::Con("Id".into()).app(Type::int()),
+    };
+    assert!(c.check(&e, &Type::int()).is_ok());
+  }
+}
+#[cfg(test)]
+mod case_tests {
+  use super::*;
+  fn with_maybe() -> Interpreter {
+    let mut i = Interpreter::new();
+    i.process(Statement::Type {
+      name: "Maybe".into(),
+      params: vec![("a".into(), Kind::Star)],
+      annotation: None,
+      constructors: vec![
+        ("Nothing".into(), vec![]),
+        ("Just".into(), vec![Type::Con("a".into())]),
+      ],
+    })
+    .unwrap();
+    i
+  }
+  fn just(n: i64) -> Expr {
+    Expr::Call {
+      callee: Box::new(Expr::Ident("Just".into())),
+      params: vec![Expr::Literal(Literal::Int(n))],
+    }
+  }
+  #[test]
+  fn case_bool_exhaustive() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Bool(true))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Bool(true)),
+          Expr::Literal(Literal::Int(1)),
+        ),
+        (
+          Pattern::Literal(Literal::Bool(false)),
+          Expr::Literal(Literal::Int(2)),
+        ),
+      ],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn case_bool_missing_false_fails() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Bool(true))),
+      arms: vec![(
+        Pattern::Literal(Literal::Bool(true)),
+        Expr::Literal(Literal::Int(1)),
+      )],
+    };
+    assert!(TypeChecker::new().type_of(&e).is_err());
+  }
+  #[test]
+  fn case_wildcard_covers_infinite_domain() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Int(1))),
+      arms: vec![(Pattern::Wildcard, Expr::Literal(Literal::Int(0)))],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn case_ident_binds_scrutinee() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Int(7))),
+      arms: vec![(Pattern::Ident("x".into()), Expr::Ident("x".into()))],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn case_int_literals_non_exhaustive_fails() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Int(1))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Int(1)),
+          Expr::Literal(Literal::Int(0)),
+        ),
+        (
+          Pattern::Literal(Literal::Int(2)),
+          Expr::Literal(Literal::Int(0)),
+        ),
+      ],
+    };
+    assert!(TypeChecker::new().type_of(&e).is_err());
+  }
+  #[test]
+  fn case_adt_exhaustive() {
+    let i = with_maybe();
+    let e = Expr::Case {
+      scrutinee: Box::new(just(1)),
+      arms: vec![
+        (
+          Pattern::Constructor("Nothing".into(), vec![]),
+          Expr::Literal(Literal::Int(0)),
+        ),
+        (
+          Pattern::Constructor("Just".into(), vec![Pattern::Ident("x".into())]),
+          Expr::Ident("x".into()),
+        ),
+      ],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn case_adt_missing_constructor_fails() {
+    let i = with_maybe();
+    let e = Expr::Case {
+      scrutinee: Box::new(just(1)),
+      arms: vec![(
+        Pattern::Constructor("Just".into(), vec![Pattern::Ident("x".into())]),
+        Expr::Ident("x".into()),
+      )],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn case_adt_wildcard_subpattern_exhaustive() {
+    let i = with_maybe();
+    let e = Expr::Case {
+      scrutinee: Box::new(just(1)),
+      arms: vec![
+        (
+          Pattern::Constructor("Nothing".into(), vec![]),
+          Expr::Literal(Literal::Int(0)),
+        ),
+        (
+          Pattern::Constructor("Just".into(), vec![Pattern::Wildcard]),
+          Expr::Literal(Literal::Int(1)),
+        ),
+      ],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn case_nested_adt_exhaustive() {
+    let i = with_maybe();
+    // Maybe (Maybe Int): Nothing | Just Nothing | Just (Just x)
+    let inner = Expr::Call {
+      callee: Box::new(Expr::Ident("Just".into())),
+      params: vec![just(1)],
+    };
+    let e = Expr::Case {
+      scrutinee: Box::new(inner),
+      arms: vec![
+        (
+          Pattern::Constructor("Nothing".into(), vec![]),
+          Expr::Literal(Literal::Int(0)),
+        ),
+        (
+          Pattern::Constructor(
+            "Just".into(),
+            vec![Pattern::Constructor("Nothing".into(), vec![])],
+          ),
+          Expr::Literal(Literal::Int(1)),
+        ),
+        (
+          Pattern::Constructor(
+            "Just".into(),
+            vec![Pattern::Constructor(
+              "Just".into(),
+              vec![Pattern::Ident("x".into())],
+            )],
+          ),
+          Expr::Ident("x".into()),
+        ),
+      ],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn case_nested_adt_missing_inner_fails() {
+    let i = with_maybe();
+    let inner = Expr::Call {
+      callee: Box::new(Expr::Ident("Just".into())),
+      params: vec![just(1)],
+    };
+    // missing Just Nothing
+    let e = Expr::Case {
+      scrutinee: Box::new(inner),
+      arms: vec![
+        (
+          Pattern::Constructor("Nothing".into(), vec![]),
+          Expr::Literal(Literal::Int(0)),
+        ),
+        (
+          Pattern::Constructor(
+            "Just".into(),
+            vec![Pattern::Constructor(
+              "Just".into(),
+              vec![Pattern::Ident("x".into())],
+            )],
+          ),
+          Expr::Ident("x".into()),
+        ),
+      ],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn case_branch_type_mismatch_fails() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Bool(true))),
+      arms: vec![
+        (
+          Pattern::Literal(Literal::Bool(true)),
+          Expr::Literal(Literal::Int(1)),
+        ),
+        (
+          Pattern::Literal(Literal::Bool(false)),
+          Expr::Literal(Literal::Bool(false)),
+        ),
+      ],
+    };
+    assert!(TypeChecker::new().type_of(&e).is_err());
+  }
+  #[test]
+  fn case_constructor_arity_mismatch_fails() {
+    let i = with_maybe();
+    let e = Expr::Case {
+      scrutinee: Box::new(just(1)),
+      arms: vec![
+        (
+          Pattern::Constructor(
+            "Just".into(),
+            vec![Pattern::Ident("x".into()), Pattern::Ident("y".into())],
+          ),
+          Expr::Literal(Literal::Int(0)),
+        ),
+        (
+          Pattern::Constructor("Nothing".into(), vec![]),
+          Expr::Literal(Literal::Int(0)),
+        ),
+      ],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn case_unknown_constructor_fails() {
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Literal(Literal::Int(1))),
+      arms: vec![(
+        Pattern::Constructor("Nope".into(), vec![]),
+        Expr::Literal(Literal::Int(0)),
+      )],
+    };
+    assert!(TypeChecker::new().type_of(&e).is_err());
+  }
+  #[test]
+  fn case_empty_adt_zero_arms_exhaustive() {
+    let mut i = Interpreter::new();
+    i.process(Statement::Type {
+      name: "Void".into(),
+      params: vec![],
+      annotation: None,
+      constructors: vec![],
+    })
+    .unwrap();
+    i.process(Statement::LetIntrinsic {
+      name: "v".into(),
+      annotation: Type::Con("Void".into()),
+    })
+    .unwrap();
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Ident("v".into())),
+      arms: vec![],
+    };
+    assert!(i.type_of(&e).is_ok());
+  }
+  #[test]
+  fn product_as_single_constructor_adt() {
+    let mut i = Interpreter::new();
+    i.process(Statement::Type {
+      name: "Pair".into(),
+      params: vec![("a".into(), Kind::Star), ("b".into(), Kind::Star)],
+      annotation: None,
+      constructors: vec![(
+        "MkPair".into(),
+        vec![Type::Con("a".into()), Type::Con("b".into())],
+      )],
+    })
+    .unwrap();
+    let scrut = Expr::Call {
+      callee: Box::new(Expr::Ident("MkPair".into())),
+      params: vec![
+        Expr::Literal(Literal::Int(1)),
+        Expr::Literal(Literal::Bool(true)),
+      ],
+    };
+    let e = Expr::Case {
+      scrutinee: Box::new(scrut),
+      arms: vec![(
+        Pattern::Constructor(
+          "MkPair".into(),
+          vec![Pattern::Ident("x".into()), Pattern::Ident("y".into())],
+        ),
+        Expr::Ident("x".into()),
+      )],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
   }
 }
