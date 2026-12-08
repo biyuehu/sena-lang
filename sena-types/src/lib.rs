@@ -588,16 +588,16 @@ pub enum Expr {
     then_branch: Box<Expr>,
     else_branch: Box<Expr>,
   },
-  // /// System F — type abstraction: `Λα. e`. Produces `∀α. T(e)`.
-  // TyLam {
-  //     ty_param: String,
-  //     body: Box<Expr>,
-  // },
-  // /// System F — type application: `e [τ]`. Requires `e : ∀α. σ`.
-  // TyApp {
-  //     expr: Box<Expr>,
-  //     ty: Box<Type>,
-  // },
+  /// System F — type abstraction: `Λα. e`. Produces `∀α. T(e)`.
+  TyLam {
+    ty_param: String,
+    body: Box<Expr>,
+  },
+  /// System F — type application: `e [τ]`. Requires `e : ∀α. σ`.
+  TyApp {
+    expr: Box<Expr>,
+    ty: Box<Type>,
+  },
   /// Let with generalization (inside expressions).
   Let {
     name: String,
@@ -975,28 +975,30 @@ impl TypeChecker {
         else_branch,
       } => Self::infer_if(condition, then_branch, else_branch, env, state, reg, kenv),
 
-      // // Λα. e — bind α in kenv (kind *), infer body, wrap result in ∀(α:*).
-      // Expr::TyLam { ty_param, body } => {
-      //     let ext = kenv.extend(ty_param.clone(), Kind::Star);
-      //     let body_ty = Self::infer(body, env, state, reg, &ext)?;
-      //     let body_ty = state.apply_subs(&body_ty);
-      //     Ok(Type::Forall(
-      //         ty_param.clone(),
-      //         Kind::Star,
-      //         Box::new(body_ty),
-      //     ))
-      // }
-
-      // // e [τ] — type application.
-      // Expr::TyApp { expr, ty } => {
-      //     reg.kind_of(ty, kenv)
-      //         .map_err(|e| format!("In type-application argument: {}", e))?;
-      //     let expr_ty = Self::infer(expr, env, state, reg, kenv)?;
-      //     match state.apply_subs(&expr_ty).normalize() {
-      //         Type::Forall(var, _k, body) => Ok(body.subst_ty(&var, ty).normalize()),
-      //         other => Err(format!("Type application requires ∀α. τ, got: {}", other)),
-      //     }
-      // }
+      // Λα. e — bind α in kenv (kind *), infer body, wrap result in ∀(α:*).
+      Expr::TyLam { ty_param, body } => {
+        let ext = kenv.extend(ty_param.clone(), Kind::Star);
+        let body_ty = Self::infer(body, env, state, reg, &ext)?;
+        let body_ty = state.apply_subs(&body_ty);
+        Ok(Type::Forall(
+          ty_param.clone(),
+          Kind::Star,
+          Box::new(body_ty),
+        ))
+      }
+      // e [τ] — type application.
+      Expr::TyApp { expr, ty } => {
+        let expr_ty = Self::infer(expr, env, state, reg, kenv)?;
+        match state.apply_subs(&expr_ty).normalize() {
+          Type::Forall(var, k, body) => {
+            reg
+              .check_kind(ty, &k, kenv)
+              .map_err(|e| format!("In type-application argument: {}", e))?;
+            Ok(body.subst_ty(&var, ty).normalize())
+          }
+          other => Err(format!("Type application requires ∀α. τ, got: {}", other)),
+        }
+      }
       Expr::Let {
         name,
         ann,
@@ -1579,74 +1581,70 @@ mod tests {
 mod system_f_tests {
   use super::*;
 
-  // fn poly_id() -> Expr {
-  //     Expr::TyLam {
-  //         ty_param: "α".to_string(),
-  //         body: Box::new(Expr::Lambda {
-  //             params: vec![("x".to_string(), Some(Type::ty_var("α")))],
-  //             body: Box::new(Expr::Ident("x".to_string())),
-  //             return_type: None,
-  //         }),
-  //     }
-  // }
-
-  // #[test]
-  // fn test_ty_lam_produces_forall() {
-  //     let c = TypeChecker::new();
-  //     let ty = c.type_of(&poly_id()).unwrap();
-  //     assert_eq!(
-  //         ty,
-  //         Type::Forall(
-  //             "α".to_string(),
-  //             Kind::Star,
-  //             Box::new(Type::Arrow(
-  //                 Box::new(Type::TyVar("α".to_string())),
-  //                 Box::new(Type::TyVar("α".to_string())),
-  //             ))
-  //         )
-  //     );
-  // }
-
-  // #[test]
-  // fn test_ty_app_int() {
-  //     let c = TypeChecker::new();
-  //     let e = Expr::TyApp {
-  //         expr: Box::new(poly_id()),
-  //         ty: Box::new(Type::int()),
-  //     };
-  //     assert_eq!(
-  //         c.type_of(&e).unwrap(),
-  //         Type::arrow(Type::int(), Type::int())
-  //     );
-  // }
-
-  // #[test]
-  // fn test_ty_app_on_monotype_fails() {
-  //     let c = TypeChecker::new();
-  //     let e = Expr::TyApp {
-  //         expr: Box::new(Expr::Lambda {
-  //             params: vec![("x".to_string(), Some(Type::int()))],
-  //             body: Box::new(Expr::Ident("x".to_string())),
-  //             return_type: None,
-  //         }),
-  //         ty: Box::new(Type::int()),
-  //     };
-  //     assert!(c.type_of(&e).is_err());
-  // }
-
-  // #[test]
-  // fn test_forall_alpha_equivalent() {
-  //     let c = TypeChecker::new();
-  //     let expected = Type::Forall(
-  //         "β".to_string(),
-  //         Kind::Star,
-  //         Box::new(Type::Arrow(
-  //             Box::new(Type::TyVar("β".to_string())),
-  //             Box::new(Type::TyVar("β".to_string())),
-  //         )),
-  //     );
-  //     assert!(c.check(&poly_id(), &expected).is_ok());
-  // }
+  fn poly_id() -> Expr {
+    Expr::TyLam {
+      ty_param: "α".to_string(),
+      body: Box::new(Expr::Lambda {
+        params: vec![("x".to_string(), Some(Type::ty_var("α")))],
+        body: Box::new(Expr::Ident("x".to_string())),
+        return_type: None,
+      }),
+    }
+  }
+  #[test]
+  fn test_ty_lam_produces_forall() {
+    let c = TypeChecker::new();
+    let ty = c.type_of(&poly_id()).unwrap();
+    assert_eq!(
+      ty,
+      Type::Forall(
+        "α".to_string(),
+        Kind::Star,
+        Box::new(Type::Arrow(
+          Box::new(Type::TyVar("α".to_string())),
+          Box::new(Type::TyVar("α".to_string())),
+        ))
+      )
+    );
+  }
+  #[test]
+  fn test_ty_app_int() {
+    let c = TypeChecker::new();
+    let e = Expr::TyApp {
+      expr: Box::new(poly_id()),
+      ty: Box::new(Type::int()),
+    };
+    assert_eq!(
+      c.type_of(&e).unwrap(),
+      Type::arrow(Type::int(), Type::int())
+    );
+  }
+  #[test]
+  fn test_ty_app_on_monotype_fails() {
+    let c = TypeChecker::new();
+    let e = Expr::TyApp {
+      expr: Box::new(Expr::Lambda {
+        params: vec![("x".to_string(), Some(Type::int()))],
+        body: Box::new(Expr::Ident("x".to_string())),
+        return_type: None,
+      }),
+      ty: Box::new(Type::int()),
+    };
+    assert!(c.type_of(&e).is_err());
+  }
+  #[test]
+  fn test_forall_alpha_equivalent() {
+    let c = TypeChecker::new();
+    let expected = Type::Forall(
+      "β".to_string(),
+      Kind::Star,
+      Box::new(Type::Arrow(
+        Box::new(Type::TyVar("β".to_string())),
+        Box::new(Type::TyVar("β".to_string())),
+      )),
+    );
+    assert!(c.check(&poly_id(), &expected).is_ok());
+  }
 
   #[test]
   fn test_let_polymorphic_two_types() {
@@ -2670,5 +2668,507 @@ mod alias_tests {
       constructors: vec![],
     });
     assert!(result.is_err());
+  }
+}
+#[cfg(test)]
+mod literal_coverage_tests {
+  use super::*;
+  #[test]
+  fn float_literal_has_float_type() {
+    assert_eq!(
+      TypeChecker::new()
+        .type_of(&Expr::Literal(Literal::Float(1.5)))
+        .unwrap(),
+      Type::float()
+    );
+  }
+  #[test]
+  fn string_literal_has_string_type() {
+    assert_eq!(
+      TypeChecker::new()
+        .type_of(&Expr::Literal(Literal::String("s".into())))
+        .unwrap(),
+      Type::string()
+    );
+  }
+  #[test]
+  fn char_literal_has_char_type() {
+    assert_eq!(
+      TypeChecker::new()
+        .type_of(&Expr::Literal(Literal::Char('c')))
+        .unwrap(),
+      Type::char()
+    );
+  }
+}
+#[cfg(test)]
+mod type_method_tests {
+  use super::*;
+  #[test]
+  fn subst_ty_replaces_free_var() {
+    assert_eq!(Type::ty_var("a").subst_ty("a", &Type::int()), Type::int());
+  }
+  #[test]
+  fn subst_ty_skips_bound_forall_var() {
+    let ty = Type::forall("a", Type::ty_var("a"));
+    assert_eq!(ty.subst_ty("a", &Type::int()), ty);
+  }
+  #[test]
+  fn subst_ty_skips_bound_tyabs_var() {
+    let ty = Type::ty_abs("a", Kind::Star, Type::ty_var("a"));
+    assert_eq!(ty.subst_ty("a", &Type::int()), ty);
+  }
+  #[test]
+  fn subst_ty_recurses_under_arrow() {
+    assert_eq!(
+      Type::arrow(Type::ty_var("a"), Type::ty_var("b")).subst_ty("a", &Type::int()),
+      Type::arrow(Type::int(), Type::ty_var("b"))
+    );
+  }
+  #[test]
+  fn free_ty_vars_collects_named_only() {
+    let fv = Type::arrow(
+      Type::ty_var("a"),
+      Type::Con("F".into()).app(Type::ty_var("b")),
+    )
+    .free_ty_vars();
+    assert!(fv.contains("a") && fv.contains("b") && fv.len() == 2);
+  }
+  #[test]
+  fn free_ty_vars_removes_forall_bound() {
+    let fv = Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("b"))).free_ty_vars();
+    assert!(!fv.contains("a") && fv.contains("b") && fv.len() == 1);
+  }
+  #[test]
+  fn free_unif_vars_collects_ids() {
+    let fv = Type::arrow(Type::Var(0), Type::Var(1)).free_unif_vars();
+    assert!(fv.contains(&0) && fv.contains(&1) && fv.len() == 2);
+  }
+  #[test]
+  fn free_unif_vars_ignores_named() {
+    assert!(Type::ty_var("a").free_unif_vars().is_empty());
+  }
+  #[test]
+  fn normalize_keeps_app_of_con() {
+    let ty = Type::Con("F".into()).app(Type::int());
+    assert_eq!(ty.clone().normalize(), ty);
+  }
+  #[test]
+  fn normalize_reduces_under_forall() {
+    let ty = Type::forall(
+      "a",
+      Type::ty_abs("a", Kind::Star, Type::ty_var("a")).app(Type::int()),
+    );
+    assert_eq!(ty.normalize(), Type::forall("a", Type::int()));
+  }
+  #[test]
+  fn kind_n_ary_builds_arrow_chain() {
+    assert_eq!(Kind::n_ary(0), Kind::Star);
+    assert_eq!(Kind::n_ary(1), Kind::arrow(Kind::Star, Kind::Star));
+    assert_eq!(
+      Kind::n_ary(2),
+      Kind::arrow(Kind::Star, Kind::arrow(Kind::Star, Kind::Star))
+    );
+  }
+  #[test]
+  fn kind_display_uses_star_and_arrow() {
+    assert_eq!(format!("{}", Kind::Star), "*");
+    assert_eq!(format!("{}", Kind::arrow(Kind::Star, Kind::Star)), "* → *");
+  }
+  #[test]
+  fn type_display_arrow_and_app() {
+    assert_eq!(
+      format!("{}", Type::arrow(Type::int(), Type::int())),
+      "Int → Int"
+    );
+    assert_eq!(
+      format!("{}", Type::Con("Maybe".into()).app(Type::int())),
+      "(Maybe Int)"
+    );
+  }
+  #[test]
+  fn type_display_forall_star_omits_kind() {
+    assert_eq!(
+      format!(
+        "{}",
+        Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a")))
+      ),
+      "∀a. a → a"
+    );
+  }
+  #[test]
+  fn type_display_unif_var_uses_question() {
+    assert_eq!(format!("{}", Type::Var(3)), "?3");
+  }
+}
+#[cfg(test)]
+mod checker_coverage_tests {
+  use super::*;
+  #[test]
+  fn define_makes_name_available() {
+    let mut c = TypeChecker::new();
+    c.define("x", Type::int());
+    assert_eq!(c.type_of(&Expr::Ident("x".into())).unwrap(), Type::int());
+  }
+  #[test]
+  fn define_polymorphic_instantiates_at_use() {
+    let mut c = TypeChecker::new();
+    c.define(
+      "id",
+      Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a"))),
+    );
+    let e = Expr::Call {
+      callee: Box::new(Expr::Ident("id".into())),
+      params: vec![Expr::Literal(Literal::Int(1))],
+    };
+    assert_eq!(c.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn annot_accepts_matching_type() {
+    let e = Expr::Annot {
+      expr: Box::new(Expr::Literal(Literal::Int(1))),
+      ty: Type::int(),
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn annot_rejects_mismatched_type() {
+    let e = Expr::Annot {
+      expr: Box::new(Expr::Literal(Literal::Int(1))),
+      ty: Type::bool(),
+    };
+    assert!(TypeChecker::new().type_of(&e).is_err());
+  }
+  #[test]
+  fn annot_rejects_ill_kinded_type() {
+    let mut c = TypeChecker::new();
+    c.registry.register(
+      "Maybe".into(),
+      TypeDecl::Adt {
+        params: vec![("a".into(), Kind::Star)],
+        constructors: vec![],
+      },
+    );
+    let e = Expr::Annot {
+      expr: Box::new(Expr::Literal(Literal::Int(1))),
+      ty: Type::Con("Maybe".into()),
+    };
+    assert!(c.type_of(&e).is_err());
+  }
+  #[test]
+  fn multi_param_lambda_applies_two_args() {
+    let f = Expr::Lambda {
+      params: vec![("x".into(), None), ("y".into(), None)],
+      body: Box::new(Expr::Ident("x".into())),
+      return_type: None,
+    };
+    let e = Expr::Call {
+      callee: Box::new(f),
+      params: vec![
+        Expr::Literal(Literal::Int(1)),
+        Expr::Literal(Literal::Int(2)),
+      ],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn multi_arg_call_returns_last_param_type() {
+    let f = Expr::Lambda {
+      params: vec![("x".into(), None), ("y".into(), None)],
+      body: Box::new(Expr::Ident("y".into())),
+      return_type: None,
+    };
+    let e = Expr::Call {
+      callee: Box::new(f),
+      params: vec![
+        Expr::Literal(Literal::Int(1)),
+        Expr::Literal(Literal::Bool(true)),
+      ],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::bool());
+  }
+  #[test]
+  fn return_annotation_mismatch_fails() {
+    let f = Expr::Lambda {
+      params: vec![("x".into(), Some(Type::int()))],
+      body: Box::new(Expr::Literal(Literal::Bool(true))),
+      return_type: Some(Type::int()),
+    };
+    assert!(TypeChecker::new().type_of(&f).is_err());
+  }
+  #[test]
+  fn if_condition_must_be_bool() {
+    let e = Expr::If {
+      condition: Box::new(Expr::Literal(Literal::Int(1))),
+      then_branch: Box::new(Expr::Literal(Literal::Int(2))),
+      else_branch: Box::new(Expr::Literal(Literal::Int(3))),
+    };
+    assert!(TypeChecker::new().type_of(&e).is_err());
+  }
+  #[test]
+  fn lambda_param_annotation_must_be_star_kinded() {
+    let mut c = TypeChecker::new();
+    c.registry.register(
+      "Maybe".into(),
+      TypeDecl::Adt {
+        params: vec![("a".into(), Kind::Star)],
+        constructors: vec![],
+      },
+    );
+    let f = Expr::Lambda {
+      params: vec![("x".into(), Some(Type::Con("Maybe".into())))],
+      body: Box::new(Expr::Ident("x".into())),
+      return_type: None,
+    };
+    assert!(c.type_of(&f).is_err());
+  }
+  #[test]
+  fn arrow_annotation_mismatch_fails_via_check() {
+    let f = Expr::Lambda {
+      params: vec![("x".into(), Some(Type::int()))],
+      body: Box::new(Expr::Ident("x".into())),
+      return_type: None,
+    };
+    assert!(
+      TypeChecker::new()
+        .check(&f, &Type::arrow(Type::int(), Type::bool()))
+        .is_err()
+    );
+  }
+}
+#[cfg(test)]
+mod interpreter_coverage_tests {
+  use super::*;
+  #[test]
+  fn let_intrinsic_binds_name_without_value() {
+    let mut interp = Interpreter::new();
+    interp
+      .process(Statement::LetIntrinsic {
+        name: "magic".into(),
+        ann: Type::arrow(Type::int(), Type::int()),
+      })
+      .unwrap();
+    assert_eq!(
+      interp.type_of_name("magic").unwrap(),
+      Type::arrow(Type::int(), Type::int())
+    );
+    let e = Expr::Call {
+      callee: Box::new(Expr::Ident("magic".into())),
+      params: vec![Expr::Literal(Literal::Int(1))],
+    };
+    assert_eq!(interp.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn expr_statement_yields_its_type() {
+    let mut interp = Interpreter::new();
+    assert_eq!(
+      interp
+        .process(Statement::Expr(Expr::Literal(Literal::Int(42))))
+        .unwrap(),
+      Type::int()
+    );
+  }
+  #[test]
+  fn process_stmts_returns_type_per_statement() {
+    let mut interp = Interpreter::new();
+    let stmts = vec![
+      Statement::Let {
+        name: "x".into(),
+        ann: None,
+        value: Expr::Literal(Literal::Int(1)),
+      },
+      Statement::Expr(Expr::Ident("x".into())),
+    ];
+    let tys = interp.process_stmts(&stmts).unwrap();
+    assert_eq!(tys.len(), 2);
+    assert_eq!(tys.last().unwrap(), &Type::int());
+  }
+  #[test]
+  fn zero_param_adt_constructor_has_base_type() {
+    let mut interp = Interpreter::new();
+    interp
+      .process(Statement::Type {
+        name: "Color".into(),
+        params: vec![],
+        ann: None,
+        constructors: vec![("Red".into(), vec![]), ("Green".into(), vec![])],
+      })
+      .unwrap();
+    assert_eq!(
+      interp.type_of_name("Red").unwrap(),
+      Type::Con("Color".into())
+    );
+    assert_eq!(
+      interp.kind_of(&Type::Con("Color".into())).unwrap(),
+      Kind::Star
+    );
+  }
+  #[test]
+  fn multi_field_constructor_applies_to_two_args() {
+    let mut interp = Interpreter::new();
+    interp
+      .process(Statement::Type {
+        name: "Pair".into(),
+        params: vec![("a".into(), Kind::Star), ("b".into(), Kind::Star)],
+        ann: None,
+        constructors: vec![(
+          "MkPair".into(),
+          vec![Type::Con("a".into()), Type::Con("b".into())],
+        )],
+      })
+      .unwrap();
+    let e = Expr::Call {
+      callee: Box::new(Expr::Ident("MkPair".into())),
+      params: vec![
+        Expr::Literal(Literal::Int(1)),
+        Expr::Literal(Literal::Bool(true)),
+      ],
+    };
+    assert_eq!(
+      interp.type_of(&e).unwrap(),
+      Type::Con("Pair".into()).app(Type::int()).app(Type::bool())
+    );
+  }
+  #[test]
+  fn polymorphic_constructor_instantiates_per_use() {
+    let mut interp = Interpreter::new();
+    interp
+      .process(Statement::Type {
+        name: "Box".into(),
+        params: vec![("a".into(), Kind::Star)],
+        ann: None,
+        constructors: vec![("MkBox".into(), vec![Type::Con("a".into())])],
+      })
+      .unwrap();
+    let e1 = Expr::Call {
+      callee: Box::new(Expr::Ident("MkBox".into())),
+      params: vec![Expr::Literal(Literal::Int(1))],
+    };
+    let e2 = Expr::Call {
+      callee: Box::new(Expr::Ident("MkBox".into())),
+      params: vec![Expr::Literal(Literal::Bool(true))],
+    };
+    assert_eq!(
+      interp.type_of(&e1).unwrap(),
+      Type::Con("Box".into()).app(Type::int())
+    );
+    assert_eq!(
+      interp.type_of(&e2).unwrap(),
+      Type::Con("Box".into()).app(Type::bool())
+    );
+  }
+  #[test]
+  fn type_of_name_unknown_is_none() {
+    assert!(Interpreter::new().type_of_name("nope").is_none());
+  }
+}
+#[cfg(test)]
+mod system_f_coverage_tests {
+  use super::*;
+  fn poly_const() -> Expr {
+    Expr::TyLam {
+      ty_param: "a".into(),
+      body: Box::new(Expr::TyLam {
+        ty_param: "b".into(),
+        body: Box::new(Expr::Lambda {
+          params: vec![
+            ("x".into(), Some(Type::ty_var("a"))),
+            ("y".into(), Some(Type::ty_var("b"))),
+          ],
+          body: Box::new(Expr::Ident("x".into())),
+          return_type: None,
+        }),
+      }),
+    }
+  }
+  #[test]
+  fn nested_ty_lam_produces_nested_forall() {
+    let ty = TypeChecker::new().type_of(&poly_const()).unwrap();
+    assert!(matches!(ty, Type::Forall(_, _, ref b) if matches!(**b, Type::Forall(_, _, _))));
+  }
+  #[test]
+  fn nested_ty_app_then_call_returns_first_arg_type() {
+    let e = Expr::Call {
+      callee: Box::new(Expr::TyApp {
+        expr: Box::new(Expr::TyApp {
+          expr: Box::new(poly_const()),
+          ty: Box::new(Type::int()),
+        }),
+        ty: Box::new(Type::bool()),
+      }),
+      params: vec![
+        Expr::Literal(Literal::Int(1)),
+        Expr::Literal(Literal::Bool(true)),
+      ],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn ty_app_then_call_instantiates_monotype() {
+    let id = Expr::TyLam {
+      ty_param: "a".into(),
+      body: Box::new(Expr::Lambda {
+        params: vec![("x".into(), Some(Type::ty_var("a")))],
+        body: Box::new(Expr::Ident("x".into())),
+        return_type: None,
+      }),
+    };
+    let e = Expr::Call {
+      callee: Box::new(Expr::TyApp {
+        expr: Box::new(id),
+        ty: Box::new(Type::int()),
+      }),
+      params: vec![Expr::Literal(Literal::Int(7))],
+    };
+    assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn polymorphic_parameter_annotation_rank_n() {
+    let f = Expr::Lambda {
+      params: vec![(
+        "f".into(),
+        Some(Type::forall(
+          "a",
+          Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+        )),
+      )],
+      body: Box::new(Expr::Call {
+        callee: Box::new(Expr::Ident("f".into())),
+        params: vec![Expr::Literal(Literal::Int(1))],
+      }),
+      return_type: None,
+    };
+    assert_eq!(
+      TypeChecker::new().type_of(&f).unwrap(),
+      Type::arrow(
+        Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a"))),
+        Type::int()
+      )
+    );
+  }
+  #[test]
+  fn ty_app_rejects_kind_mismatched_argument() {
+    let mut c = TypeChecker::new();
+    c.registry.register(
+      "Maybe".into(),
+      TypeDecl::Adt {
+        params: vec![("a".into(), Kind::Star)],
+        constructors: vec![],
+      },
+    );
+    let id = Expr::TyLam {
+      ty_param: "a".into(),
+      body: Box::new(Expr::Lambda {
+        params: vec![("x".into(), Some(Type::ty_var("a")))],
+        body: Box::new(Expr::Ident("x".into())),
+        return_type: None,
+      }),
+    };
+    // id : ∀(a:*). a → a; Maybe : * → * — applying at Maybe must be rejected
+    let e = Expr::TyApp {
+      expr: Box::new(id),
+      ty: Box::new(Type::Con("Maybe".into())),
+    };
+    assert!(c.type_of(&e).is_err());
   }
 }
