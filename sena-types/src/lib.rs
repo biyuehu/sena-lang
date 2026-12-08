@@ -1,12 +1,12 @@
 //! System Fω — extends the λ2 implementation with:
 //!
 //! * **Kind system** (`Kind::Star`, `Kind::Arrow`)
-//! * **`Type::TyAbs`** — type-level lambda `Λ(α: κ). τ`
+//! * **`Type::TypeAbs`** — type-level lambda `Λ(α: κ). τ`
 //! * **`Type::normalize`** — beta-reduce type-level redexes before unification
 //! * **`TypeRegistry`** — global registry of type declarations; pre-seeded with
 //!   built-in primitive types
 //! * **`KindEnv`** — kind environment threaded through kind/type checking
-//! * **`resolve_type`** — post-parser pass: `Con("a")` → `TyVar("a")` for bound names
+//! * **`resolve_type`** — post-parser pass: `Con("a")` → `TypeVar("a")` for bound names
 //! * **`Statement`** — top-level `let` and `type` declarations
 //! * **`Interpreter`** — processes statements, growing the shared environments
 //!
@@ -90,15 +90,15 @@ impl fmt::Display for Kind {
 ///
 /// Two distinct notions of "type variable":
 /// * `Var(usize)` — unification variable, internal to inference, substituted away.
-/// * `TyVar(String)` — rigid named variable, bound by `∀` or `Λ` (never unified).
+/// * `TypeVar(String)` — rigid named variable, bound by `∀` or `Λ` (never unified).
 ///
-/// Free `TyVar`s whose kind is not in the `KindEnv` are assumed to have kind `*`
+/// Free `TypeVar`s whose kind is not in the `KindEnv` are assumed to have kind `*`
 /// (open-term friendly; strict mode can be added later).
 #[derive(Clone, PartialEq, Debug)]
 pub enum Type {
   Con(String),
   Var(usize),
-  TyVar(String),
+  TypeVar(String),
   App(Box<Type>, Box<Type>),
   Arrow(Box<Type>, Box<Type>),
   /// ∀(α: κ). τ — universally quantified type, with explicit kind on the binder.
@@ -106,7 +106,7 @@ pub enum Type {
   Forall(String, Kind, Box<Type>),
   /// **λω** — type-level lambda: `Λ(param : kind). body`.
   /// Has kind `kind → kind(body)`.
-  TyAbs {
+  TypeAbs {
     param: String,
     kind: Kind,
     body: Box<Type>,
@@ -148,11 +148,11 @@ impl Type {
   pub fn app(self, arg: Type) -> Type {
     Type::App(Box::new(self), Box::new(arg))
   }
-  pub fn ty_var(name: impl Into<String>) -> Type {
-    Type::TyVar(name.into())
+  pub fn type_var(name: impl Into<String>) -> Type {
+    Type::TypeVar(name.into())
   }
-  pub fn ty_abs(param: impl Into<String>, kind: Kind, body: Type) -> Type {
-    Type::TyAbs {
+  pub fn type_abs(param: impl Into<String>, kind: Kind, body: Type) -> Type {
+    Type::TypeAbs {
       param: param.into(),
       kind,
       body: Box::new(body),
@@ -163,17 +163,17 @@ impl Type {
 
   /// Substitute all free occurrences of named type variable `var` with
   /// `replacement`, respecting shadowing in `∀` and `Λ` binders.
-  pub fn subst_ty(&self, var: &str, replacement: &Type) -> Type {
+  pub fn subst_type(&self, var: &str, replacement: &Type) -> Type {
     match self {
-      Type::TyVar(n) if n == var => replacement.clone(),
-      Type::TyVar(_) | Type::Con(_) | Type::Var(_) => self.clone(),
+      Type::TypeVar(n) if n == var => replacement.clone(),
+      Type::TypeVar(_) | Type::Con(_) | Type::Var(_) => self.clone(),
       Type::Arrow(p, r) => Type::Arrow(
-        Box::new(p.subst_ty(var, replacement)),
-        Box::new(r.subst_ty(var, replacement)),
+        Box::new(p.subst_type(var, replacement)),
+        Box::new(r.subst_type(var, replacement)),
       ),
       Type::App(t1, t2) => Type::App(
-        Box::new(t1.subst_ty(var, replacement)),
-        Box::new(t2.subst_ty(var, replacement)),
+        Box::new(t1.subst_type(var, replacement)),
+        Box::new(t2.subst_type(var, replacement)),
       ),
       Type::Forall(bound, k, body) => {
         if bound == var {
@@ -182,18 +182,18 @@ impl Type {
           Type::Forall(
             bound.clone(),
             k.clone(),
-            Box::new(body.subst_ty(var, replacement)),
+            Box::new(body.subst_type(var, replacement)),
           )
         }
       }
-      Type::TyAbs { param, kind, body } => {
+      Type::TypeAbs { param, kind, body } => {
         if param == var {
           self.clone()
         } else {
-          Type::TyAbs {
+          Type::TypeAbs {
             param: param.clone(),
             kind: kind.clone(),
-            body: Box::new(body.subst_ty(var, replacement)),
+            body: Box::new(body.subst_type(var, replacement)),
           }
         }
       }
@@ -202,48 +202,48 @@ impl Type {
 
   // ── Free variable sets ────────────────────────────────────────────────────
 
-  pub fn free_ty_vars(&self) -> HashSet<String> {
+  pub fn free_type_vars(&self) -> HashSet<String> {
     match self {
-      Type::TyVar(n) => std::iter::once(n.clone()).collect(),
+      Type::TypeVar(n) => std::iter::once(n.clone()).collect(),
       Type::Con(_) | Type::Var(_) => HashSet::new(),
       Type::Arrow(p, r) => {
-        let mut s = p.free_ty_vars();
-        s.extend(r.free_ty_vars());
+        let mut s = p.free_type_vars();
+        s.extend(r.free_type_vars());
         s
       }
       Type::App(t1, t2) => {
-        let mut s = t1.free_ty_vars();
-        s.extend(t2.free_ty_vars());
+        let mut s = t1.free_type_vars();
+        s.extend(t2.free_type_vars());
         s
       }
       Type::Forall(b, _, body) => {
-        let mut s = body.free_ty_vars();
+        let mut s = body.free_type_vars();
         s.remove(b);
         s
       }
-      Type::TyAbs { param, body, .. } => {
-        let mut s = body.free_ty_vars();
+      Type::TypeAbs { param, body, .. } => {
+        let mut s = body.free_type_vars();
         s.remove(param);
         s
       }
     }
   }
 
-  pub fn free_unif_vars(&self) -> HashSet<usize> {
+  pub fn free_unification_vars(&self) -> HashSet<usize> {
     match self {
       Type::Var(id) => std::iter::once(*id).collect(),
-      Type::Con(_) | Type::TyVar(_) => HashSet::new(),
+      Type::Con(_) | Type::TypeVar(_) => HashSet::new(),
       Type::Arrow(p, r) => {
-        let mut s = p.free_unif_vars();
-        s.extend(r.free_unif_vars());
+        let mut s = p.free_unification_vars();
+        s.extend(r.free_unification_vars());
         s
       }
       Type::App(t1, t2) => {
-        let mut s = t1.free_unif_vars();
-        s.extend(t2.free_unif_vars());
+        let mut s = t1.free_unification_vars();
+        s.extend(t2.free_unification_vars());
         s
       }
-      Type::Forall(_, _, body) | Type::TyAbs { body, .. } => body.free_unif_vars(),
+      Type::Forall(_, _, body) | Type::TypeAbs { body, .. } => body.free_unification_vars(),
     }
   }
 
@@ -251,7 +251,7 @@ impl Type {
 
   /// Reduce all type-level beta redexes: `(Λα. τ) σ → τ[σ/α]`.
   ///
-  /// Called before unification so that type aliases (defined as `TyAbs`) are
+  /// Called before unification so that type aliases (defined as `TypeAbs`) are
   /// transparent to the unifier and `App(Ref, arg)` reduces correctly.
   pub fn normalize(self) -> Type {
     match self {
@@ -259,13 +259,13 @@ impl Type {
         let f = f.normalize();
         let a = a.normalize();
         match f {
-          Type::TyAbs { param, body, .. } => body.subst_ty(&param, &a).normalize(),
+          Type::TypeAbs { param, body, .. } => body.subst_type(&param, &a).normalize(),
           _ => Type::App(Box::new(f), Box::new(a)),
         }
       }
       Type::Arrow(p, r) => Type::Arrow(Box::new(p.normalize()), Box::new(r.normalize())),
       Type::Forall(v, k, b) => Type::Forall(v, k, Box::new(b.normalize())),
-      Type::TyAbs { param, kind, body } => Type::TyAbs {
+      Type::TypeAbs { param, kind, body } => Type::TypeAbs {
         param,
         kind,
         body: Box::new(body.normalize()),
@@ -277,7 +277,7 @@ impl Type {
 
 // ── resolve_type ──────────────────────────────────────────────────────────────
 
-/// Post-parser pass: convert `Con(name)` → `TyVar(name)` for names in `bound`.
+/// Post-parser pass: convert `Con(name)` → `TypeVar(name)` for names in `bound`.
 ///
 /// The parser cannot distinguish a type variable from a type constant
 /// syntactically, so it emits everything as `Con`. Call this function on all
@@ -286,10 +286,10 @@ impl Type {
 ///
 /// When using *explicit* forall parameter lists (e.g. `∀[a, b]. a → b → a`),
 /// initialise `bound` with those names before calling.
-pub fn resolve_type(ty: Type, bound: &HashSet<String>) -> Type {
-  match ty {
-    Type::Con(ref n) if bound.contains(n.as_str()) => Type::TyVar(n.clone()),
-    Type::Con(_) | Type::Var(_) | Type::TyVar(_) => ty,
+pub fn resolve_type(typ: Type, bound: &HashSet<String>) -> Type {
+  match typ {
+    Type::Con(ref n) if bound.contains(n.as_str()) => Type::TypeVar(n.clone()),
+    Type::Con(_) | Type::Var(_) | Type::TypeVar(_) => typ,
     Type::Arrow(p, r) => Type::Arrow(
       Box::new(resolve_type(*p, bound)),
       Box::new(resolve_type(*r, bound)),
@@ -303,10 +303,10 @@ pub fn resolve_type(ty: Type, bound: &HashSet<String>) -> Type {
       b.insert(var.clone());
       Type::Forall(var, kind, Box::new(resolve_type(*body, &b)))
     }
-    Type::TyAbs { param, kind, body } => {
+    Type::TypeAbs { param, kind, body } => {
       let mut b = bound.clone();
       b.insert(param.clone());
-      Type::TyAbs {
+      Type::TypeAbs {
         param,
         kind,
         body: Box::new(resolve_type(*body, &b)),
@@ -322,10 +322,10 @@ impl fmt::Display for Type {
     match self {
       Type::Con(n) => write!(f, "{}", n),
       Type::Var(id) => write!(f, "?{}", id),
-      Type::TyVar(n) => write!(f, "{}", n),
+      Type::TypeVar(n) => write!(f, "{}", n),
       Type::App(func, arg) => write!(f, "({} {})", func, arg),
       Type::Arrow(p, r) => match p.as_ref() {
-        Type::Arrow(_, _) | Type::Forall(_, _, _) | Type::TyAbs { .. } => {
+        Type::Arrow(_, _) | Type::Forall(_, _, _) | Type::TypeAbs { .. } => {
           write!(f, "({}) → {}", p, r)
         }
         _ => write!(f, "{} → {}", p, r),
@@ -334,7 +334,7 @@ impl fmt::Display for Type {
         Kind::Star => write!(f, "∀{}. {}", v, body),
         _ => write!(f, "∀({}: {}). {}", v, k, body),
       },
-      Type::TyAbs { param, kind, body } => {
+      Type::TypeAbs { param, kind, body } => {
         write!(f, "Λ({}: {}). {}", param, kind, body)
       }
     }
@@ -360,7 +360,7 @@ pub enum TypeDecl {
   },
   /// Type alias.
   ///
-  /// Stored as a `TyAbs` chain when there are parameters, or as a raw `Type`
+  /// Stored as a `TypeAbs` chain when there are parameters, or as a raw `Type`
   /// for zero-parameter aliases.  `kind_of(Con(name))` delegates to the
   /// stored body; `App(Con(name), arg)` expands the alias before kind-checking.
   ///
@@ -380,28 +380,28 @@ pub enum TypeDecl {
 /// User-defined ADTs are added via `Statement::Type`.
 #[derive(Clone, Debug)]
 pub struct TypeRegistry {
-  decls: HashMap<String, TypeDecl>,
+  declarations: HashMap<String, TypeDecl>,
 }
 
 impl TypeRegistry {
   pub fn new() -> Self {
-    let mut reg = Self {
-      decls: HashMap::new(),
+    let mut registry = Self {
+      declarations: HashMap::new(),
     };
     for name in &["Int", "Float", "Bool", "String", "Char", "Unit"] {
-      reg
-        .decls
+      registry
+        .declarations
         .insert(name.to_string(), TypeDecl::Primitive(Kind::Star));
     }
-    reg
+    registry
   }
 
-  pub fn register(&mut self, name: String, decl: TypeDecl) {
-    self.decls.insert(name, decl);
+  pub fn register(&mut self, name: String, declaration: TypeDecl) {
+    self.declarations.insert(name, declaration);
   }
 
   pub fn get(&self, name: &str) -> Option<&TypeDecl> {
-    self.decls.get(name)
+    self.declarations.get(name)
   }
 
   /// Compute the kind of the type constructor from its parameter kinds.
@@ -414,41 +414,41 @@ impl TypeRegistry {
 
   // ── Kind inference ────────────────────────────────────────────────────────
 
-  /// Infer the kind of a type expression in `kenv`.
+  /// Infer the kind of a type expression in `kind_env`.
   ///
-  /// Free `TyVar`s not present in `kenv` are assumed kind `*` (open-term
+  /// Free `TypeVar`s not present in `kind_env` are assumed kind `*` (open-term
   /// friendly — a strict mode can reject them if needed).
-  pub fn kind_of(&self, ty: &Type, kenv: &KindEnv) -> Result<Kind, String> {
-    match ty {
+  pub fn kind_of(&self, typ: &Type, kind_env: &KindEnv) -> Result<Kind, String> {
+    match typ {
       // Type constant: look up registry.
-      Type::Con(name) => match self.decls.get(name) {
+      Type::Con(name) => match self.declarations.get(name) {
         Some(TypeDecl::Primitive(k)) => Ok(k.clone()),
         Some(TypeDecl::Adt { params, .. }) => Ok(Self::adt_kind(params)),
-        // Alias body is either a raw Type (0 params) or a TyAbs chain.
+        // Alias body is either a raw Type (0 params) or a TypeAbs chain.
         // Its kind IS the kind of the alias — delegate directly.
         Some(TypeDecl::Alias(body)) => {
-          // body carries its own kind via TyAbs, so use empty kenv.
+          // body carries its own kind via TypeAbs, so use empty kind_env.
           self.kind_of(&body.clone(), &KindEnv::new())
         }
         None => Err(format!("Unknown type constructor: '{}'", name)),
       },
 
       // Named type variable: look up kind env; assume * if free.
-      Type::TyVar(name) => Ok(kenv.get(name).unwrap_or(Kind::Star)),
+      Type::TypeVar(name) => Ok(kind_env.get(name).unwrap_or(Kind::Star)),
 
       // Unification variable: assumed *.
       Type::Var(_) => Ok(Kind::Star),
 
       // τ₁ → τ₂: both sides must be *, result is *.
       Type::Arrow(p, r) => {
-        self.check_kind(p, &Kind::Star, kenv)?;
-        self.check_kind(r, &Kind::Star, kenv)?;
+        self.check_kind(p, &Kind::Star, kind_env)?;
+        self.check_kind(r, &Kind::Star, kind_env)?;
         Ok(Kind::Star)
       }
 
       // ∀(α: κ). τ: α bound at kind κ (from binder), body must be *, result is *.
       Type::Forall(var, k, body) => {
-        let ext = kenv.extend(var.clone(), k.clone());
+        let ext = kind_env.extend(var.clone(), k.clone());
         self.check_kind(body, &Kind::Star, &ext)?;
         Ok(Kind::Star)
       }
@@ -456,25 +456,25 @@ impl TypeRegistry {
       // f a: f must have kind k₁ → k₂, a must have kind k₁, result k₂.
       //
       // Expansion order:
-      //   1. Beta-reduce TyAbs on the left (normalize).
+      //   1. Beta-reduce TypeAbs on the left (normalize).
       //   2. Expand Con aliases on the left.
       // Both may reveal a fresh redex, so we loop via recursion.
       Type::App(f, a) => {
-        // 1. Try beta-reduce (handles TyAbs on left).
-        let normalized = ty.clone().normalize();
-        if normalized != *ty {
-          return self.kind_of(&normalized, kenv);
+        // 1. Try beta-reduce (handles TypeAbs on left).
+        let normalized = typ.clone().normalize();
+        if normalized != *typ {
+          return self.kind_of(&normalized, kind_env);
         }
         // 2. Expand Con alias on the left, then recurse.
         if let Type::Con(name) = f.as_ref() {
-          if let Some(TypeDecl::Alias(body)) = self.decls.get(name.as_str()) {
+          if let Some(TypeDecl::Alias(body)) = self.declarations.get(name.as_str()) {
             let expanded = Type::App(Box::new(body.clone()), a.clone());
-            return self.kind_of(&expanded.normalize(), kenv);
+            return self.kind_of(&expanded.normalize(), kind_env);
           }
         }
-        match self.kind_of(f, kenv)? {
+        match self.kind_of(f, kind_env)? {
           Kind::Arrow(k1, k2) => {
-            self.check_kind(a, &k1, kenv)?;
+            self.check_kind(a, &k1, kind_env)?;
             Ok(*k2)
           }
           other => Err(format!(
@@ -487,22 +487,22 @@ impl TypeRegistry {
       }
 
       // Λ(α: κ). τ: result kind is κ → kind(τ).
-      Type::TyAbs { param, kind, body } => {
-        let ext = kenv.extend(param.clone(), kind.clone());
+      Type::TypeAbs { param, kind, body } => {
+        let ext = kind_env.extend(param.clone(), kind.clone());
         let body_kind = self.kind_of(body, &ext)?;
         Ok(Kind::Arrow(Box::new(kind.clone()), Box::new(body_kind)))
       }
     }
   }
 
-  pub fn check_kind(&self, ty: &Type, expected: &Kind, kenv: &KindEnv) -> Result<(), String> {
-    let actual = self.kind_of(ty, kenv)?;
+  pub fn check_kind(&self, typ: &Type, expected: &Kind, kind_env: &KindEnv) -> Result<(), String> {
+    let actual = self.kind_of(typ, kind_env)?;
     if actual == *expected {
       Ok(())
     } else {
       Err(format!(
         "Kind mismatch: expected '{}', got '{}'\n  in type: {}",
-        expected, actual, ty
+        expected, actual, typ
       ))
     }
   }
@@ -516,15 +516,19 @@ impl TypeRegistry {
   /// → Nothing : ∀a. Maybe a
   /// → Just    : ∀a. a → Maybe a
   /// ```
-  pub fn synthesize_ctor_type(adt_name: &str, params: &[(String, Kind)], fields: &[Type]) -> Type {
+  pub fn synthesize_constructor_type(
+    adt_name: &str,
+    params: &[(String, Kind)],
+    fields: &[Type],
+  ) -> Type {
     // Applied result type: `((Con(name) a₁) a₂) … aₙ`
-    let result_ty = params
+    let result_type = params
       .iter()
       .fold(Type::Con(adt_name.to_string()), |acc, (p, _)| {
-        Type::App(Box::new(acc), Box::new(Type::TyVar(p.to_string())))
+        Type::App(Box::new(acc), Box::new(Type::TypeVar(p.to_string())))
       });
     // Arrow chain over fields.
-    let inner = fields.iter().rfold(result_ty, |ret, field| {
+    let inner = fields.iter().rfold(result_type, |ret, field| {
       Type::Arrow(Box::new(field.clone()), Box::new(ret))
     });
     // Wrap in ∀ for each type parameter, carrying its kind.
@@ -589,26 +593,26 @@ pub enum Expr {
     else_branch: Box<Expr>,
   },
   /// System F — type abstraction: `Λα. e`. Produces `∀α. T(e)`.
-  TyLam {
-    ty_param: String,
+  TypeLambda {
+    type_param: String,
     body: Box<Expr>,
   },
   /// System F — type application: `e [τ]`. Requires `e : ∀α. σ`.
-  TyApp {
+  TypeApply {
     expr: Box<Expr>,
-    ty: Box<Type>,
+    typ: Box<Type>,
   },
   /// Let with generalization (inside expressions).
   Let {
     name: String,
-    ann: Option<Type>,
+    annotation: Option<Type>,
     value: Box<Expr>,
     body: Box<Expr>,
   },
   /// Type ascription: `(e : τ)`.
-  Annot {
+  Annotation {
     expr: Box<Expr>,
-    ty: Type,
+    ascribed_type: Type,
   },
 }
 
@@ -637,8 +641,8 @@ impl TypeEnv {
     }
   }
 
-  pub fn insert(&mut self, name: String, ty: Type) {
-    self.bindings.insert(name, ty);
+  pub fn insert(&mut self, name: String, typ: Type) {
+    self.bindings.insert(name, typ);
   }
 
   pub fn get(&self, name: &str) -> Option<Type> {
@@ -672,7 +676,7 @@ struct InferState {
   next_var: usize,
   next_skolem: usize,
   next_gen: usize,
-  subs: HashMap<usize, Type>,
+  substitutions: HashMap<usize, Type>,
   constraints: Vec<(Type, Type)>,
 }
 
@@ -682,7 +686,7 @@ impl InferState {
       next_var: 0,
       next_skolem: 0,
       next_gen: 0,
-      subs: HashMap::new(),
+      substitutions: HashMap::new(),
       constraints: Vec::new(),
     }
   }
@@ -696,7 +700,7 @@ impl InferState {
   fn fresh_skolem(&mut self) -> Type {
     let name = format!("$s{}", self.next_skolem);
     self.next_skolem += 1;
-    Type::TyVar(name)
+    Type::TypeVar(name)
   }
 
   fn fresh_gen_name(&mut self) -> String {
@@ -714,53 +718,57 @@ impl InferState {
     self.constraints.push((t1, t2));
   }
 
-  fn apply_subs(&self, ty: &Type) -> Type {
-    match ty {
+  fn apply_subs(&self, typ: &Type) -> Type {
+    match typ {
       Type::Var(id) => self
-        .subs
+        .substitutions
         .get(id)
         .map(|s| self.apply_subs(s))
-        .unwrap_or_else(|| ty.clone()),
+        .unwrap_or_else(|| typ.clone()),
       Type::Arrow(p, r) => Type::Arrow(Box::new(self.apply_subs(p)), Box::new(self.apply_subs(r))),
       Type::App(t1, t2) => Type::App(Box::new(self.apply_subs(t1)), Box::new(self.apply_subs(t2))),
       Type::Forall(v, k, b) => Type::Forall(v.clone(), k.clone(), Box::new(self.apply_subs(b))),
-      Type::TyAbs { param, kind, body } => Type::TyAbs {
+      Type::TypeAbs { param, kind, body } => Type::TypeAbs {
         param: param.clone(),
         kind: kind.clone(),
         body: Box::new(self.apply_subs(body)),
       },
-      _ => ty.clone(),
+      _ => typ.clone(),
     }
   }
 
-  fn instantiate(&mut self, ty: &Type) -> Type {
-    match ty {
+  fn instantiate(&mut self, typ: &Type) -> Type {
+    match typ {
       Type::Forall(var, _kind, body) => {
         // Fresh unification variable (kind tracking for unif vars is
         // deferred — they are assumed * which is fine for value-level use).
         let fresh = self.fresh_var();
-        self.instantiate(&body.subst_ty(var, &fresh))
+        self.instantiate(&body.subst_type(var, &fresh))
       }
-      _ => ty.clone(),
+      _ => typ.clone(),
     }
   }
 
   /// Close a type over unification variables not free in the environment.
-  fn generalize(&mut self, ty: &Type, env_free: &HashSet<usize>) -> Type {
-    let ty = self.apply_subs(ty);
-    let mut to_gen: Vec<usize> = ty.free_unif_vars().difference(env_free).copied().collect();
+  fn generalize(&mut self, typ: &Type, env_free: &HashSet<usize>) -> Type {
+    let typ = self.apply_subs(typ);
+    let mut to_gen: Vec<usize> = typ
+      .free_unification_vars()
+      .difference(env_free)
+      .copied()
+      .collect();
     to_gen.sort();
     if to_gen.is_empty() {
-      return ty;
+      return typ;
     }
 
     let assignments: Vec<(usize, String)> = to_gen
       .iter()
       .map(|&id| (id, self.fresh_gen_name()))
       .collect();
-    let mut result = ty;
+    let mut result = typ;
     for (var_id, name) in &assignments {
-      result = Self::replace_unif_var(result, *var_id, &Type::TyVar(name.clone()));
+      result = Self::replace_unif_var(result, *var_id, &Type::TypeVar(name.clone()));
     }
     for (_, name) in assignments.iter().rev() {
       result = Type::Forall(name.clone(), Kind::Star, Box::new(result));
@@ -768,10 +776,10 @@ impl InferState {
     result
   }
 
-  fn replace_unif_var(ty: Type, id: usize, rep: &Type) -> Type {
-    match ty {
+  fn replace_unif_var(typ: Type, id: usize, rep: &Type) -> Type {
+    match typ {
       Type::Var(vid) if vid == id => rep.clone(),
-      Type::Var(_) | Type::Con(_) | Type::TyVar(_) => ty,
+      Type::Var(_) | Type::Con(_) | Type::TypeVar(_) => typ,
       Type::Arrow(p, r) => Type::Arrow(
         Box::new(Self::replace_unif_var(*p, id, rep)),
         Box::new(Self::replace_unif_var(*r, id, rep)),
@@ -781,7 +789,7 @@ impl InferState {
         Box::new(Self::replace_unif_var(*t2, id, rep)),
       ),
       Type::Forall(v, k, b) => Type::Forall(v, k, Box::new(Self::replace_unif_var(*b, id, rep))),
-      Type::TyAbs { param, kind, body } => Type::TyAbs {
+      Type::TypeAbs { param, kind, body } => Type::TypeAbs {
         param,
         kind,
         body: Box::new(Self::replace_unif_var(*body, id, rep)),
@@ -789,11 +797,11 @@ impl InferState {
     }
   }
 
-  fn env_free_unif_vars(&self, env: &TypeEnv) -> HashSet<usize> {
+  fn env_free_unification_vars(&self, env: &TypeEnv) -> HashSet<usize> {
     env
       .all_types()
       .iter()
-      .flat_map(|ty| self.apply_subs(ty).free_unif_vars())
+      .flat_map(|typ| self.apply_subs(typ).free_unification_vars())
       .collect()
   }
 
@@ -807,8 +815,8 @@ impl InferState {
     match (&t1, &t2) {
       (Type::Con(a), Type::Con(b)) if a == b => Ok(()),
 
-      (Type::TyVar(a), Type::TyVar(b)) if a == b => Ok(()),
-      (Type::TyVar(a), Type::TyVar(b)) => Err(format!(
+      (Type::TypeVar(a), Type::TypeVar(b)) if a == b => Ok(()),
+      (Type::TypeVar(a), Type::TypeVar(b)) => Err(format!(
         "Cannot unify rigid type variables '{}' and '{}'",
         a, b
       )),
@@ -838,17 +846,17 @@ impl InferState {
           ));
         }
         let sk = self.fresh_skolem();
-        self.unify(&b1.subst_ty(a, &sk), &b2.subst_ty(b, &sk))
+        self.unify(&b1.subst_type(a, &sk), &b2.subst_type(b, &sk))
       }
 
       // Λ: kinds must match, then unify bodies under a fresh Skolem.
       (
-        Type::TyAbs {
+        Type::TypeAbs {
           param: p1,
           kind: k1,
           body: b1,
         },
-        Type::TyAbs {
+        Type::TypeAbs {
           param: p2,
           kind: k2,
           body: b2,
@@ -856,12 +864,12 @@ impl InferState {
       ) => {
         if k1 != k2 {
           return Err(format!(
-            "Kind mismatch in TyAbs unification: {} vs {}",
+            "Kind mismatch in TypeAbs unification: {} vs {}",
             k1, k2
           ));
         }
         let sk = self.fresh_skolem();
-        self.unify(&b1.subst_ty(p1, &sk), &b2.subst_ty(p2, &sk))
+        self.unify(&b1.subst_type(p1, &sk), &b2.subst_type(p2, &sk))
       }
 
       _ => Err(format!(
@@ -871,37 +879,37 @@ impl InferState {
     }
   }
 
-  fn bind_var(&mut self, id: usize, ty: &Type) -> Result<(), String> {
-    if let Type::Var(other) = ty {
+  fn bind_var(&mut self, id: usize, typ: &Type) -> Result<(), String> {
+    if let Type::Var(other) = typ {
       if *other == id {
         return Ok(());
       }
     }
-    if let Some(existing) = self.subs.get(&id).cloned() {
-      return self.unify(&existing, ty);
+    if let Some(existing) = self.substitutions.get(&id).cloned() {
+      return self.unify(&existing, typ);
     }
-    if self.occurs_in(id, ty) {
-      return Err(format!("Occurs check: ?{} occurs in {}", id, ty));
+    if self.occurs_in(id, typ) {
+      return Err(format!("Occurs check: ?{} occurs in {}", id, typ));
     }
-    self.subs.insert(id, ty.clone());
+    self.substitutions.insert(id, typ.clone());
     Ok(())
   }
 
-  fn occurs_in(&self, id: usize, ty: &Type) -> bool {
-    match ty {
+  fn occurs_in(&self, id: usize, typ: &Type) -> bool {
+    match typ {
       Type::Var(other) => {
         if *other == id {
           return true;
         }
         self
-          .subs
+          .substitutions
           .get(other)
           .map(|s| self.occurs_in(id, &s.clone()))
           .unwrap_or(false)
       }
       Type::Arrow(p, r) => self.occurs_in(id, p) || self.occurs_in(id, r),
       Type::App(t1, t2) => self.occurs_in(id, t1) || self.occurs_in(id, t2),
-      Type::Forall(_, _, b) | Type::TyAbs { body: b, .. } => self.occurs_in(id, b),
+      Type::Forall(_, _, b) | Type::TypeAbs { body: b, .. } => self.occurs_in(id, b),
       _ => false,
     }
   }
@@ -931,95 +939,117 @@ impl TypeChecker {
     }
   }
 
-  pub fn define(&mut self, name: impl Into<String>, ty: Type) {
-    self.env.insert(name.into(), ty);
+  pub fn define(&mut self, name: impl Into<String>, typ: Type) {
+    self.env.insert(name.into(), typ);
   }
 
-  pub fn kind_of(&self, ty: &Type) -> Result<Kind, String> {
-    self.registry.kind_of(ty, &KindEnv::new())
+  pub fn kind_of(&self, typ: &Type) -> Result<Kind, String> {
+    self.registry.kind_of(typ, &KindEnv::new())
   }
 
   // ── Core inference ────────────────────────────────────────────────────────
   //
-  // `kenv` grows when entering `TyLam` — it carries the kind of each type
+  // `kind_env` grows when entering `TypeLambda` — it carries the kind of each type
   // parameter in scope so that type annotations referencing them kind-check.
 
   fn infer(
     expr: &Expr,
     env: &TypeEnv,
     state: &mut InferState,
-    reg: &TypeRegistry,
-    kenv: &KindEnv,
+    registry: &TypeRegistry,
+    kind_env: &KindEnv,
   ) -> Result<Type, String> {
     match expr {
-      Expr::Literal(lit) => Self::infer_literal(lit),
+      Expr::Literal(literal) => Self::infer_literal(literal),
 
       Expr::Ident(name) => {
-        let ty = env
+        let typ = env
           .get(name)
           .ok_or_else(|| format!("Unbound variable: '{}'", name))?;
-        Ok(state.instantiate(&ty))
+        Ok(state.instantiate(&typ))
       }
 
       Expr::Lambda {
         params,
         body,
         return_type,
-      } => Self::infer_lambda(params, body, return_type, env, state, reg, kenv),
+      } => Self::infer_lambda(params, body, return_type, env, state, registry, kind_env),
 
-      Expr::Call { callee, params } => Self::infer_call(callee, params, env, state, reg, kenv),
+      Expr::Call { callee, params } => {
+        Self::infer_call(callee, params, env, state, registry, kind_env)
+      }
 
       Expr::If {
         condition,
         then_branch,
         else_branch,
-      } => Self::infer_if(condition, then_branch, else_branch, env, state, reg, kenv),
+      } => Self::infer_if(
+        condition,
+        then_branch,
+        else_branch,
+        env,
+        state,
+        registry,
+        kind_env,
+      ),
 
-      // Λα. e — bind α in kenv (kind *), infer body, wrap result in ∀(α:*).
-      Expr::TyLam { ty_param, body } => {
-        let ext = kenv.extend(ty_param.clone(), Kind::Star);
-        let body_ty = Self::infer(body, env, state, reg, &ext)?;
-        let body_ty = state.apply_subs(&body_ty);
+      // Λα. e — bind α in kind_env (kind *), infer body, wrap result in ∀(α:*).
+      Expr::TypeLambda { type_param, body } => {
+        let ext = kind_env.extend(type_param.clone(), Kind::Star);
+        let body_type = Self::infer(body, env, state, registry, &ext)?;
+        let body_type = state.apply_subs(&body_type);
         Ok(Type::Forall(
-          ty_param.clone(),
+          type_param.clone(),
           Kind::Star,
-          Box::new(body_ty),
+          Box::new(body_type),
         ))
       }
       // e [τ] — type application.
-      Expr::TyApp { expr, ty } => {
-        let expr_ty = Self::infer(expr, env, state, reg, kenv)?;
-        match state.apply_subs(&expr_ty).normalize() {
+      Expr::TypeApply { expr, typ } => {
+        let expr_type = Self::infer(expr, env, state, registry, kind_env)?;
+        match state.apply_subs(&expr_type).normalize() {
           Type::Forall(var, k, body) => {
-            reg
-              .check_kind(ty, &k, kenv)
+            registry
+              .check_kind(typ, &k, kind_env)
               .map_err(|e| format!("In type-application argument: {}", e))?;
-            Ok(body.subst_ty(&var, ty).normalize())
+            Ok(body.subst_type(&var, typ).normalize())
           }
           other => Err(format!("Type application requires ∀α. τ, got: {}", other)),
         }
       }
       Expr::Let {
         name,
-        ann,
+        annotation,
         value,
         body,
-      } => Self::infer_let(name, ann.as_ref(), value, body, env, state, reg, kenv),
+      } => Self::infer_let(
+        name,
+        annotation.as_ref(),
+        value,
+        body,
+        env,
+        state,
+        registry,
+        kind_env,
+      ),
 
       // (e : τ) — ascription.
-      Expr::Annot { expr, ty } => {
-        reg
-          .check_kind(ty, &Kind::Star, kenv)
+      Expr::Annotation {
+        expr,
+        ascribed_type,
+      } => {
+        registry
+          .check_kind(ascribed_type, &Kind::Star, kind_env)
           .map_err(|e| format!("In type annotation: {}", e))?;
-        let inferred = Self::infer(expr, env, state, reg, kenv)?;
-        state.push_constraint(inferred, ty.clone());
-        Ok(ty.clone())
+        let inferred = Self::infer(expr, env, state, registry, kind_env)?;
+        state.push_constraint(inferred, ascribed_type.clone());
+        Ok(ascribed_type.clone())
       }
     }
   }
 
-  fn infer_literal(lit: &Literal) -> Result<Type, String> {
-    Ok(match lit {
+  fn infer_literal(literal: &Literal) -> Result<Type, String> {
+    Ok(match literal {
       Literal::Int(_) => Type::int(),
       Literal::Float(_) => Type::float(),
       Literal::Bool(_) => Type::bool(),
@@ -1035,40 +1065,40 @@ impl TypeChecker {
     return_type: &Option<Type>,
     env: &TypeEnv,
     state: &mut InferState,
-    reg: &TypeRegistry,
-    kenv: &KindEnv,
+    registry: &TypeRegistry,
+    kind_env: &KindEnv,
   ) -> Result<Type, String> {
     let mut new_env = TypeEnv::extend(env.clone());
 
     let param_tys = params
       .iter()
-      .map(|(name, ann)| {
-        let ty = if let Some(ann_ty) = ann {
-          reg
-            .check_kind(ann_ty, &Kind::Star, kenv)
+      .map(|(name, annotation)| {
+        let typ = if let Some(annotation_type) = annotation {
+          registry
+            .check_kind(annotation_type, &Kind::Star, kind_env)
             .map_err(|e| format!("Parameter '{}': {}", name, e))?;
-          ann_ty.clone()
+          annotation_type.clone()
         } else {
           state.fresh_var()
         };
-        new_env.insert(name.clone(), ty.clone());
-        Ok(ty)
+        new_env.insert(name.clone(), typ.clone());
+        Ok(typ)
       })
       .collect::<Result<Vec<_>, String>>()?;
 
-    let body_ty = Self::infer(body, &new_env, state, reg, kenv)?;
+    let body_type = Self::infer(body, &new_env, state, registry, kind_env)?;
 
     if let Some(ret) = return_type {
-      reg
-        .check_kind(ret, &Kind::Star, kenv)
+      registry
+        .check_kind(ret, &Kind::Star, kind_env)
         .map_err(|e| format!("Return type annotation: {}", e))?;
-      state.push_constraint(body_ty.clone(), ret.clone());
+      state.push_constraint(body_type.clone(), ret.clone());
     }
 
     Ok(
       param_tys
         .into_iter()
-        .rfold(body_ty, |ret, p| Type::Arrow(Box::new(p), Box::new(ret))),
+        .rfold(body_type, |ret, p| Type::Arrow(Box::new(p), Box::new(ret))),
     )
   }
 
@@ -1077,18 +1107,18 @@ impl TypeChecker {
     params: &[Expr],
     env: &TypeEnv,
     state: &mut InferState,
-    reg: &TypeRegistry,
-    kenv: &KindEnv,
+    registry: &TypeRegistry,
+    kind_env: &KindEnv,
   ) -> Result<Type, String> {
-    let mut cur = Self::infer(callee, env, state, reg, kenv)?;
+    let mut cur = Self::infer(callee, env, state, registry, kind_env)?;
     for param in params {
-      let param_ty = Self::infer(param, env, state, reg, kenv)?;
-      let ret_ty = state.fresh_var();
+      let param_type = Self::infer(param, env, state, registry, kind_env)?;
+      let ret_type = state.fresh_var();
       state.push_constraint(
         cur,
-        Type::Arrow(Box::new(param_ty), Box::new(ret_ty.clone())),
+        Type::Arrow(Box::new(param_type), Box::new(ret_type.clone())),
       );
-      cur = ret_ty;
+      cur = ret_type;
     }
     Ok(cur)
   }
@@ -1099,60 +1129,60 @@ impl TypeChecker {
     else_branch: &Expr,
     env: &TypeEnv,
     state: &mut InferState,
-    reg: &TypeRegistry,
-    kenv: &KindEnv,
+    registry: &TypeRegistry,
+    kind_env: &KindEnv,
   ) -> Result<Type, String> {
-    let cond_ty = Self::infer(condition, env, state, reg, kenv)?;
-    state.push_constraint(cond_ty, Type::bool());
-    let then_ty = Self::infer(then_branch, env, state, reg, kenv)?;
-    let else_ty = Self::infer(else_branch, env, state, reg, kenv)?;
-    state.push_constraint(then_ty.clone(), else_ty);
-    Ok(then_ty)
+    let cond_type = Self::infer(condition, env, state, registry, kind_env)?;
+    state.push_constraint(cond_type, Type::bool());
+    let then_type = Self::infer(then_branch, env, state, registry, kind_env)?;
+    let else_type = Self::infer(else_branch, env, state, registry, kind_env)?;
+    state.push_constraint(then_type.clone(), else_type);
+    Ok(then_type)
   }
 
   fn infer_let(
     name: &str,
-    ann: Option<&Type>,
+    annotation: Option<&Type>,
     value: &Expr,
     body: &Expr,
     env: &TypeEnv,
     state: &mut InferState,
-    reg: &TypeRegistry,
-    kenv: &KindEnv,
+    registry: &TypeRegistry,
+    kind_env: &KindEnv,
   ) -> Result<Type, String> {
     let outer = take(&mut state.constraints);
 
-    let poly_ty = if let Some(ann_ty) = ann {
-      reg
-        .check_kind(ann_ty, &Kind::Star, kenv)
+    let poly_type = if let Some(annotation_type) = annotation {
+      registry
+        .check_kind(annotation_type, &Kind::Star, kind_env)
         .map_err(|e| format!("In let annotation for '{}': {}", name, e))?;
       // Instantiate the annotation before constraining (fixes the
       // `∀a. a → a  ~  ?0 → ?0` mismatch from the λ2 version).
-      let inst = state.instantiate(ann_ty);
-      let inferred = Self::infer(value, env, state, reg, kenv)?;
-      state.push_constraint(inferred, inst);
+      let instantiated = state.instantiate(annotation_type);
+      let inferred = Self::infer(value, env, state, registry, kind_env)?;
+      state.push_constraint(inferred, instantiated);
       state.solve_constraints()?;
-      ann_ty.clone()
+      annotation_type.clone()
     } else {
-      let inferred = Self::infer(value, env, state, reg, kenv)?;
+      let inferred = Self::infer(value, env, state, registry, kind_env)?;
       state.solve_constraints()?;
-      let env_free = state.env_free_unif_vars(env);
+      let env_free = state.env_free_unification_vars(env);
       state.generalize(&inferred, &env_free)
     };
 
     state.constraints = outer;
     let mut new_env = TypeEnv::extend(env.clone());
-    new_env.insert(name.to_string(), poly_ty);
-    Self::infer(body, &new_env, state, reg, kenv)
+    new_env.insert(name.to_string(), poly_type);
+    Self::infer(body, &new_env, state, registry, kind_env)
   }
 
   // ── Public API ────────────────────────────────────────────────────────────
 
   pub fn type_of(&self, expr: &Expr) -> Result<Type, String> {
     let mut state = InferState::new();
-    let ty = Self::infer(expr, &self.env, &mut state, &self.registry, &KindEnv::new())?;
+    let typ = Self::infer(expr, &self.env, &mut state, &self.registry, &KindEnv::new())?;
     state.solve_constraints()?;
-    Ok(state.apply_subs(&ty))
+    Ok(state.apply_subs(&typ))
   }
 
   pub fn check(&self, expr: &Expr, expected: &Type) -> Result<(), String> {
@@ -1176,27 +1206,27 @@ impl Default for TypeChecker {
 /// A top-level declaration.
 #[derive(Clone, Debug)]
 pub enum Statement {
-  /// `let name [: ann] = value`
+  /// `let name [: annotation] = value`
   ///
   /// The value expression is type-checked in the current environment. The
   /// resulting (possibly generalised) type is added for subsequent statements.
   Let {
     name: String,
-    ann: Option<Type>,
+    annotation: Option<Type>,
     value: Expr,
   },
   LetIntrinsic {
     name: String,
-    ann: Type,
+    annotation: Type,
   },
   /// `type Name (a: *) (f: * → *) … = Ctor₁ T… | Ctor₂ T… | …`
   ///  OR
-  /// `type Name (a: *) … : <ann>`
+  /// `type Name (a: *) … : <annotation>`
   ///
-  /// * If `ann` is `Some(ty)`: type alias — `ty` is the RHS type expression.
+  /// * If `annotation` is `Some(typ)`: type alias — `typ` is the RHS type expression.
   ///   No constructors are expected (they are ignored if supplied).
-  ///   The alias is stored as a `TyAbs` chain over `params` in `TypeRegistry`.
-  /// * If `ann` is `None`: normal ADT declaration.
+  ///   The alias is stored as a `TypeAbs` chain over `params` in `TypeRegistry`.
+  /// * If `annotation` is `None`: normal ADT declaration.
   ///
   /// In both cases `params` carries `(name, kind)` pairs.
   /// Field types in constructors may use `Con("a")` for type parameters —
@@ -1205,7 +1235,7 @@ pub enum Statement {
     name: String,
     params: Vec<(String, Kind)>,
     /// RHS of a type alias.  `None` for normal ADT declarations.
-    ann: Option<Type>,
+    annotation: Option<Type>,
     constructors: Vec<(String, Vec<Type>)>,
   },
   Expr(Expr),
@@ -1241,16 +1271,20 @@ impl Interpreter {
       Statement::Type {
         name,
         params,
-        ann,
+        annotation,
         constructors,
       } => self
-        .process_type(name, params, ann, constructors)
+        .process_type(name, params, annotation, constructors)
         .map(|_| Type::unit()),
-      Statement::Let { name, ann, value } => {
-        self.process_let(name, ann, value).map(|_| Type::unit())
-      }
-      Statement::LetIntrinsic { name, ann } => {
-        self.checker.env.insert(name, ann);
+      Statement::Let {
+        name,
+        annotation,
+        value,
+      } => self
+        .process_let(name, annotation, value)
+        .map(|_| Type::unit()),
+      Statement::LetIntrinsic { name, annotation } => {
+        self.checker.env.insert(name, annotation);
         Ok(Type::unit())
       }
       Statement::Expr(expr) => self.type_of(&expr),
@@ -1261,7 +1295,7 @@ impl Interpreter {
     &mut self,
     name: String,
     params: Vec<(String, Kind)>,
-    ann: Option<Type>,
+    annotation: Option<Type>,
     constructors: Vec<(String, Vec<Type>)>,
   ) -> Result<(), String> {
     // Param names must be distinct.
@@ -1276,33 +1310,33 @@ impl Interpreter {
     }
 
     // Kind env and bound set shared by both branches.
-    let kenv = params
+    let kind_env = params
       .iter()
       .fold(KindEnv::new(), |e, (p, k)| e.extend(p.clone(), k.clone()));
     let bound: HashSet<String> = params.iter().map(|(p, _)| p.clone()).collect();
 
-    if let Some(alias_ty) = ann {
+    if let Some(alias_type) = annotation {
       // ── Type alias branch ─────────────────────────────────────────────
       //
-      // Resolve Con → TyVar for bound names, then wrap body in a TyAbs
+      // Resolve Con → TypeVar for bound names, then wrap body in a TypeAbs
       // chain for each param so the stored type carries full kind info.
       //
       //   type List2 (a: *) = List a
-      //   → stored as  Λ(a: *). App(Con("List"), TyVar("a"))
+      //   → stored as  Λ(a: *). App(Con("List"), TypeVar("a"))
       //   → kind: * → *
-      let resolved = resolve_type(alias_ty, &bound);
+      let resolved = resolve_type(alias_type, &bound);
 
       // The body (innermost) must have kind *.
       self
         .checker
         .registry
-        .check_kind(&resolved, &Kind::Star, &kenv)
+        .check_kind(&resolved, &Kind::Star, &kind_env)
         .map_err(|e| format!("Alias body for '{}': {}", name, e))?;
 
-      // Wrap in TyAbs for each param (outermost = first param).
+      // Wrap in TypeAbs for each param (outermost = first param).
       let alias_body = params
         .iter()
-        .rfold(resolved, |body, (param, kind)| Type::TyAbs {
+        .rfold(resolved, |body, (param, kind)| Type::TypeAbs {
           param: param.clone(),
           kind: kind.clone(),
           body: Box::new(body),
@@ -1317,7 +1351,7 @@ impl Interpreter {
       // ── ADT branch ────────────────────────────────────────────────────
       let resolved_ctors = constructors
         .into_iter()
-        .map(|(ctor_name, fields)| {
+        .map(|(constructor_name, fields)| {
           let resolved_fields = fields
             .into_iter()
             .map(|field| {
@@ -1325,12 +1359,17 @@ impl Interpreter {
               self
                 .checker
                 .registry
-                .check_kind(&resolved, &Kind::Star, &kenv)
-                .map_err(|e| format!("Constructor '{}' of type '{}': {}", ctor_name, name, e))?;
+                .check_kind(&resolved, &Kind::Star, &kind_env)
+                .map_err(|e| {
+                  format!(
+                    "Constructor '{}' of type '{}': {}",
+                    constructor_name, name, e
+                  )
+                })?;
               Ok(resolved)
             })
             .collect::<Result<Vec<_>, String>>()?;
-          Ok((ctor_name, resolved_fields))
+          Ok((constructor_name, resolved_fields))
         })
         .collect::<Result<Vec<_>, String>>()?;
 
@@ -1342,20 +1381,28 @@ impl Interpreter {
         },
       );
 
-      for (ctor_name, fields) in &resolved_ctors {
-        let ctor_ty = TypeRegistry::synthesize_ctor_type(&name, &params, fields);
-        self.checker.env.insert(ctor_name.clone(), ctor_ty);
+      for (constructor_name, fields) in &resolved_ctors {
+        let constructor_type = TypeRegistry::synthesize_constructor_type(&name, &params, fields);
+        self
+          .checker
+          .env
+          .insert(constructor_name.clone(), constructor_type);
       }
     }
 
     Ok(())
   }
 
-  fn process_let(&mut self, name: String, ann: Option<Type>, value: Expr) -> Result<(), String> {
+  fn process_let(
+    &mut self,
+    name: String,
+    annotation: Option<Type>,
+    value: Expr,
+  ) -> Result<(), String> {
     // Resolve and kind-check annotation if provided.
-    let ann: Option<Type> = ann
-      .map(|ty| -> Result<Type, String> {
-        let resolved = resolve_type(ty, &HashSet::new());
+    let annotation: Option<Type> = annotation
+      .map(|typ| -> Result<Type, String> {
+        let resolved = resolve_type(typ, &HashSet::new());
         self
           .checker
           .registry
@@ -1368,8 +1415,8 @@ impl Interpreter {
     let mut state = InferState::new();
     let outer = take(&mut state.constraints);
 
-    let poly_ty = if let Some(ref ann_ty) = ann {
-      let inst = state.instantiate(ann_ty);
+    let poly_type = if let Some(ref annotation_type) = annotation {
+      let instantiated = state.instantiate(annotation_type);
       let inferred = TypeChecker::infer(
         &value,
         &self.checker.env,
@@ -1377,9 +1424,9 @@ impl Interpreter {
         &self.checker.registry,
         &KindEnv::new(),
       )?;
-      state.push_constraint(inferred, inst);
+      state.push_constraint(inferred, instantiated);
       state.solve_constraints()?;
-      ann_ty.clone()
+      annotation_type.clone()
     } else {
       let inferred = TypeChecker::infer(
         &value,
@@ -1389,12 +1436,12 @@ impl Interpreter {
         &KindEnv::new(),
       )?;
       state.solve_constraints()?;
-      let env_free = state.env_free_unif_vars(&self.checker.env);
+      let env_free = state.env_free_unification_vars(&self.checker.env);
       state.generalize(&inferred, &env_free)
     };
 
     state.constraints = outer;
-    self.checker.env.insert(name, poly_ty);
+    self.checker.env.insert(name, poly_type);
     Ok(())
   }
 
@@ -1404,8 +1451,8 @@ impl Interpreter {
     self.checker.type_of(expr)
   }
 
-  pub fn kind_of(&self, ty: &Type) -> Result<Kind, String> {
-    self.checker.kind_of(ty)
+  pub fn kind_of(&self, typ: &Type) -> Result<Kind, String> {
+    self.checker.kind_of(typ)
   }
 
   pub fn type_of_name(&self, name: &str) -> Option<Type> {
@@ -1564,8 +1611,8 @@ mod tests {
       }),
       return_type: None,
     };
-    let ty = c.type_of(&k).unwrap();
-    if let Type::Arrow(_, ret) = ty {
+    let typ = c.type_of(&k).unwrap();
+    if let Type::Arrow(_, ret) = typ {
       assert!(matches!(*ret, Type::Arrow(_, _)));
     } else {
       panic!("Expected α → β → α");
@@ -1582,10 +1629,10 @@ mod system_f_tests {
   use super::*;
 
   fn poly_id() -> Expr {
-    Expr::TyLam {
-      ty_param: "α".to_string(),
+    Expr::TypeLambda {
+      type_param: "α".to_string(),
       body: Box::new(Expr::Lambda {
-        params: vec![("x".to_string(), Some(Type::ty_var("α")))],
+        params: vec![("x".to_string(), Some(Type::type_var("α")))],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
@@ -1594,15 +1641,15 @@ mod system_f_tests {
   #[test]
   fn test_ty_lam_produces_forall() {
     let c = TypeChecker::new();
-    let ty = c.type_of(&poly_id()).unwrap();
+    let typ = c.type_of(&poly_id()).unwrap();
     assert_eq!(
-      ty,
+      typ,
       Type::Forall(
         "α".to_string(),
         Kind::Star,
         Box::new(Type::Arrow(
-          Box::new(Type::TyVar("α".to_string())),
-          Box::new(Type::TyVar("α".to_string())),
+          Box::new(Type::TypeVar("α".to_string())),
+          Box::new(Type::TypeVar("α".to_string())),
         ))
       )
     );
@@ -1610,9 +1657,9 @@ mod system_f_tests {
   #[test]
   fn test_ty_app_int() {
     let c = TypeChecker::new();
-    let e = Expr::TyApp {
+    let e = Expr::TypeApply {
       expr: Box::new(poly_id()),
-      ty: Box::new(Type::int()),
+      typ: Box::new(Type::int()),
     };
     assert_eq!(
       c.type_of(&e).unwrap(),
@@ -1622,13 +1669,13 @@ mod system_f_tests {
   #[test]
   fn test_ty_app_on_monotype_fails() {
     let c = TypeChecker::new();
-    let e = Expr::TyApp {
+    let e = Expr::TypeApply {
       expr: Box::new(Expr::Lambda {
         params: vec![("x".to_string(), Some(Type::int()))],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
-      ty: Box::new(Type::int()),
+      typ: Box::new(Type::int()),
     };
     assert!(c.type_of(&e).is_err());
   }
@@ -1639,8 +1686,8 @@ mod system_f_tests {
       "β".to_string(),
       Kind::Star,
       Box::new(Type::Arrow(
-        Box::new(Type::TyVar("β".to_string())),
-        Box::new(Type::TyVar("β".to_string())),
+        Box::new(Type::TypeVar("β".to_string())),
+        Box::new(Type::TypeVar("β".to_string())),
       )),
     );
     assert!(c.check(&poly_id(), &expected).is_ok());
@@ -1652,7 +1699,7 @@ mod system_f_tests {
     // let id = λx. x in if id true then id 1 else id 2
     let e = Expr::Let {
       name: "id".to_string(),
-      ann: None,
+      annotation: None,
       value: Box::new(Expr::Lambda {
         params: vec![("x".to_string(), None)],
         body: Box::new(Expr::Ident("x".to_string())),
@@ -1682,9 +1729,9 @@ mod system_f_tests {
     // let id : ∀a. a → a = λx. x in id 99
     let e = Expr::Let {
       name: "id".to_string(),
-      ann: Some(Type::forall(
+      annotation: Some(Type::forall(
         "a",
-        Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+        Type::arrow(Type::type_var("a"), Type::type_var("a")),
       )),
       value: Box::new(Expr::Lambda {
         params: vec![("x".to_string(), None)],
@@ -1705,7 +1752,7 @@ mod system_f_tests {
     // let id = λx. x in id id — requires let-polymorphism
     let e = Expr::Let {
       name: "id".to_string(),
-      ann: None,
+      annotation: None,
       value: Box::new(Expr::Lambda {
         params: vec![("x".to_string(), None)],
         body: Box::new(Expr::Ident("x".to_string())),
@@ -1728,51 +1775,52 @@ mod system_f_tests {
 mod kind_tests {
   use super::*;
 
-  fn reg() -> TypeRegistry {
+  fn registry() -> TypeRegistry {
     TypeRegistry::new()
   }
-  fn kenv() -> KindEnv {
+  fn kind_env() -> KindEnv {
     KindEnv::new()
   }
 
   #[test]
   fn test_primitive_kinds() {
-    let r = reg();
-    assert_eq!(r.kind_of(&Type::int(), &kenv()).unwrap(), Kind::Star);
-    assert_eq!(r.kind_of(&Type::bool(), &kenv()).unwrap(), Kind::Star);
-    assert_eq!(r.kind_of(&Type::string(), &kenv()).unwrap(), Kind::Star);
+    let r = registry();
+    assert_eq!(r.kind_of(&Type::int(), &kind_env()).unwrap(), Kind::Star);
+    assert_eq!(r.kind_of(&Type::bool(), &kind_env()).unwrap(), Kind::Star);
+    assert_eq!(r.kind_of(&Type::string(), &kind_env()).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_arrow_kind() {
-    let r = reg();
-    let ty = Type::arrow(Type::int(), Type::bool());
-    assert_eq!(r.kind_of(&ty, &kenv()).unwrap(), Kind::Star);
+    let r = registry();
+    let typ = Type::arrow(Type::int(), Type::bool());
+    assert_eq!(r.kind_of(&typ, &kind_env()).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_forall_kind_is_star() {
-    let r = reg();
-    let ty = Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a")));
-    assert_eq!(r.kind_of(&ty, &kenv()).unwrap(), Kind::Star);
+    let r = registry();
+    let typ = Type::forall("a", Type::arrow(Type::type_var("a"), Type::type_var("a")));
+    assert_eq!(r.kind_of(&typ, &kind_env()).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_adt_kind_unary() {
-    let mut r = reg();
+    let mut r = registry();
     r.register(
       "Maybe".to_string(),
       TypeDecl::Adt {
         params: vec![("a".to_string(), Kind::Star)],
         constructors: vec![
           ("Nothing".to_string(), vec![]),
-          ("Just".to_string(), vec![Type::ty_var("a")]),
+          ("Just".to_string(), vec![Type::type_var("a")]),
         ],
       },
     );
     // Maybe alone: * → *
     assert_eq!(
-      r.kind_of(&Type::Con("Maybe".to_string()), &kenv()).unwrap(),
+      r.kind_of(&Type::Con("Maybe".to_string()), &kind_env())
+        .unwrap(),
       Kind::arrow(Kind::Star, Kind::Star)
     );
     // Maybe Int: *
@@ -1780,25 +1828,25 @@ mod kind_tests {
       Box::new(Type::Con("Maybe".to_string())),
       Box::new(Type::int()),
     );
-    assert_eq!(r.kind_of(&applied, &kenv()).unwrap(), Kind::Star);
+    assert_eq!(r.kind_of(&applied, &kind_env()).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_adt_kind_binary() {
-    let mut r = reg();
+    let mut r = registry();
     r.register(
       "Either".to_string(),
       TypeDecl::Adt {
         params: vec![("a".to_string(), Kind::Star), ("b".to_string(), Kind::Star)],
         constructors: vec![
-          ("Left".to_string(), vec![Type::ty_var("a")]),
-          ("Right".to_string(), vec![Type::ty_var("b")]),
+          ("Left".to_string(), vec![Type::type_var("a")]),
+          ("Right".to_string(), vec![Type::type_var("b")]),
         ],
       },
     );
     // Either: * → * → *
     assert_eq!(
-      r.kind_of(&Type::Con("Either".to_string()), &kenv())
+      r.kind_of(&Type::Con("Either".to_string()), &kind_env())
         .unwrap(),
       Kind::arrow(Kind::Star, Kind::arrow(Kind::Star, Kind::Star))
     );
@@ -1806,55 +1854,55 @@ mod kind_tests {
 
   #[test]
   fn test_ty_abs_kind() {
-    let r = reg();
-    // Λ(a: *). Maybe a  — but we need Maybe registered, so use a raw TyAbs:
+    let r = registry();
+    // Λ(a: *). Maybe a  — but we need Maybe registered, so use a raw TypeAbs:
     // Λ(a: *). a → a   has kind  * → *
-    let ty = Type::ty_abs(
+    let typ = Type::type_abs(
       "a",
       Kind::Star,
-      Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+      Type::arrow(Type::type_var("a"), Type::type_var("a")),
     );
     assert_eq!(
-      r.kind_of(&ty, &kenv()).unwrap(),
+      r.kind_of(&typ, &kind_env()).unwrap(),
       Kind::arrow(Kind::Star, Kind::Star)
     );
   }
 
   #[test]
   fn test_ty_abs_applied_reduces_kind() {
-    let r = reg();
+    let r = registry();
     // (Λ(a: *). a → a) Int  normalises to  Int → Int  which has kind *
-    let ty = Type::App(
-      Box::new(Type::ty_abs(
+    let typ = Type::App(
+      Box::new(Type::type_abs(
         "a",
         Kind::Star,
-        Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+        Type::arrow(Type::type_var("a"), Type::type_var("a")),
       )),
       Box::new(Type::int()),
     );
-    assert_eq!(r.kind_of(&ty, &kenv()).unwrap(), Kind::Star);
+    assert_eq!(r.kind_of(&typ, &kind_env()).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_wrong_kind_app_fails() {
-    let r = reg();
+    let r = registry();
     // Int Int — Int has kind *, not * → *, so application is ill-kinded
-    let ty = Type::App(Box::new(Type::int()), Box::new(Type::int()));
-    assert!(r.kind_of(&ty, &kenv()).is_err());
+    let typ = Type::App(Box::new(Type::int()), Box::new(Type::int()));
+    assert!(r.kind_of(&typ, &kind_env()).is_err());
   }
 
   #[test]
   fn test_unknown_type_con_fails() {
-    let r = reg();
+    let r = registry();
     assert!(
-      r.kind_of(&Type::Con("Banana".to_string()), &kenv())
+      r.kind_of(&Type::Con("Banana".to_string()), &kind_env())
         .is_err()
     );
   }
 
   #[test]
   fn test_kind_mismatch_in_annotation_fails() {
-    let mut r = reg();
+    let mut r = registry();
     r.register(
       "Maybe".to_string(),
       TypeDecl::Adt {
@@ -1863,8 +1911,8 @@ mod kind_tests {
       },
     );
     // Maybe alone (kind * → *) cannot annotate a lambda parameter (needs kind *)
-    let ty = Type::Con("Maybe".to_string());
-    assert!(r.check_kind(&ty, &Kind::Star, &kenv()).is_err());
+    let typ = Type::Con("Maybe".to_string());
+    assert!(r.check_kind(&typ, &Kind::Star, &kind_env()).is_err());
   }
 }
 
@@ -1879,52 +1927,52 @@ mod normalize_tests {
   #[test]
   fn test_ty_abs_beta_reduces() {
     // (Λa. a → a) Int  →  Int → Int
-    let ty = Type::App(
-      Box::new(Type::ty_abs(
+    let typ = Type::App(
+      Box::new(Type::type_abs(
         "a",
         Kind::Star,
-        Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+        Type::arrow(Type::type_var("a"), Type::type_var("a")),
       )),
       Box::new(Type::int()),
     );
-    assert_eq!(ty.normalize(), Type::arrow(Type::int(), Type::int()));
+    assert_eq!(typ.normalize(), Type::arrow(Type::int(), Type::int()));
   }
 
   #[test]
   fn test_nested_reduction() {
     // (Λa. Λb. a) Int Bool  →  Int
-    let ty = Type::App(
+    let typ = Type::App(
       Box::new(Type::App(
-        Box::new(Type::ty_abs(
+        Box::new(Type::type_abs(
           "a",
           Kind::Star,
-          Type::ty_abs("b", Kind::Star, Type::ty_var("a")),
+          Type::type_abs("b", Kind::Star, Type::type_var("a")),
         )),
         Box::new(Type::int()),
       )),
       Box::new(Type::bool()),
     );
-    assert_eq!(ty.normalize(), Type::int());
+    assert_eq!(typ.normalize(), Type::int());
   }
 
   #[test]
   fn test_normalize_under_arrow() {
     // ((Λa. a) Int) → Bool  →  Int → Bool
-    let ty = Type::Arrow(
+    let typ = Type::Arrow(
       Box::new(Type::App(
-        Box::new(Type::ty_abs("a", Kind::Star, Type::ty_var("a"))),
+        Box::new(Type::type_abs("a", Kind::Star, Type::type_var("a"))),
         Box::new(Type::int()),
       )),
       Box::new(Type::bool()),
     );
-    assert_eq!(ty.normalize(), Type::arrow(Type::int(), Type::bool()));
+    assert_eq!(typ.normalize(), Type::arrow(Type::int(), Type::bool()));
   }
 
   #[test]
   fn test_normalize_idempotent() {
     // Already-normal type stays the same.
-    let ty = Type::arrow(Type::int(), Type::bool());
-    assert_eq!(ty.clone().normalize(), ty);
+    let typ = Type::arrow(Type::int(), Type::bool());
+    assert_eq!(typ.clone().normalize(), typ);
   }
 
   #[test]
@@ -1933,7 +1981,7 @@ mod normalize_tests {
     // (Λa. a) Int  ~  Int
     let mut state = InferState::new();
     let lhs = Type::App(
-      Box::new(Type::ty_abs("a", Kind::Star, Type::ty_var("a"))),
+      Box::new(Type::type_abs("a", Kind::Star, Type::type_var("a"))),
       Box::new(Type::int()),
     );
     assert!(state.unify(&lhs, &Type::int()).is_ok());
@@ -1952,12 +2000,12 @@ mod statement_tests {
 
   #[test]
   fn test_register_maybe() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Maybe".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![
           ("Nothing".to_string(), vec![]),
           ("Just".to_string(), vec![Type::Con("a".to_string())]),
@@ -1965,50 +2013,52 @@ mod statement_tests {
       })
       .unwrap();
 
-    assert!(interp.checker.registry.get("Maybe").is_some());
+    assert!(interpreter.checker.registry.get("Maybe").is_some());
 
     // Kind of Maybe: * → *
     assert_eq!(
-      interp.kind_of(&Type::Con("Maybe".to_string())).unwrap(),
+      interpreter
+        .kind_of(&Type::Con("Maybe".to_string()))
+        .unwrap(),
       Kind::arrow(Kind::Star, Kind::Star)
     );
 
     // Nothing : ∀(a:*). Maybe a
-    let nothing_ty = interp.type_of_name("Nothing").unwrap();
+    let nothing_type = interpreter.type_of_name("Nothing").unwrap();
     let expected_nothing = Type::Forall(
       "a".to_string(),
       Kind::Star,
       Box::new(Type::App(
         Box::new(Type::Con("Maybe".to_string())),
-        Box::new(Type::TyVar("a".to_string())),
+        Box::new(Type::TypeVar("a".to_string())),
       )),
     );
-    assert_eq!(nothing_ty, expected_nothing);
+    assert_eq!(nothing_type, expected_nothing);
 
     // Just : ∀(a:*). a → Maybe a
-    let just_ty = interp.type_of_name("Just").unwrap();
+    let just_type = interpreter.type_of_name("Just").unwrap();
     let expected_just = Type::Forall(
       "a".to_string(),
       Kind::Star,
       Box::new(Type::Arrow(
-        Box::new(Type::TyVar("a".to_string())),
+        Box::new(Type::TypeVar("a".to_string())),
         Box::new(Type::App(
           Box::new(Type::Con("Maybe".to_string())),
-          Box::new(Type::TyVar("a".to_string())),
+          Box::new(Type::TypeVar("a".to_string())),
         )),
       )),
     );
-    assert_eq!(just_ty, expected_just);
+    assert_eq!(just_type, expected_just);
   }
 
   #[test]
   fn test_register_either() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Either".to_string(),
         params: vec![("a".to_string(), Kind::Star), ("b".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![
           ("Left".to_string(), vec![Type::Con("a".to_string())]),
           ("Right".to_string(), vec![Type::Con("b".to_string())]),
@@ -2018,12 +2068,14 @@ mod statement_tests {
 
     // Either : * → * → *
     assert_eq!(
-      interp.kind_of(&Type::Con("Either".to_string())).unwrap(),
+      interpreter
+        .kind_of(&Type::Con("Either".to_string()))
+        .unwrap(),
       Kind::arrow(Kind::Star, Kind::arrow(Kind::Star, Kind::Star))
     );
 
     // Left : ∀(a:*). ∀(b:*). a → Either a b
-    let left_ty = interp.type_of_name("Left").unwrap();
+    let left_type = interpreter.type_of_name("Left").unwrap();
     let expected = Type::Forall(
       "a".to_string(),
       Kind::Star,
@@ -2031,27 +2083,27 @@ mod statement_tests {
         "b".to_string(),
         Kind::Star,
         Box::new(Type::Arrow(
-          Box::new(Type::TyVar("a".to_string())),
+          Box::new(Type::TypeVar("a".to_string())),
           Box::new(Type::App(
             Box::new(Type::App(
               Box::new(Type::Con("Either".to_string())),
-              Box::new(Type::TyVar("a".to_string())),
+              Box::new(Type::TypeVar("a".to_string())),
             )),
-            Box::new(Type::TyVar("b".to_string())),
+            Box::new(Type::TypeVar("b".to_string())),
           )),
         )),
       )),
     );
-    assert_eq!(left_ty, expected);
+    assert_eq!(left_type, expected);
   }
 
   #[test]
   fn test_invalid_field_type_fails() {
-    let mut interp = Interpreter::new();
-    let result = interp.process(Statement::Type {
+    let mut interpreter = Interpreter::new();
+    let result = interpreter.process(Statement::Type {
       name: "Bad".to_string(),
       params: vec![],
-      ann: None,
+      annotation: None,
       constructors: vec![("MkBad".to_string(), vec![Type::Con("Banana".to_string())])],
     });
     assert!(result.is_err());
@@ -2059,11 +2111,11 @@ mod statement_tests {
 
   #[test]
   fn test_duplicate_param_fails() {
-    let mut interp = Interpreter::new();
-    let result = interp.process(Statement::Type {
+    let mut interpreter = Interpreter::new();
+    let result = interpreter.process(Statement::Type {
       name: "Bad".to_string(),
       params: vec![("a".to_string(), Kind::Star), ("a".to_string(), Kind::Star)],
-      ann: None,
+      annotation: None,
       constructors: vec![],
     });
     assert!(result.is_err());
@@ -2073,27 +2125,27 @@ mod statement_tests {
 
   #[test]
   fn test_let_statement_simple() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Let {
         name: "answer".to_string(),
-        ann: None,
+        annotation: None,
         value: Expr::Literal(Literal::Int(42)),
       })
       .unwrap();
 
     // answer should have type Int.
-    assert_eq!(interp.type_of_name("answer").unwrap(), Type::int());
+    assert_eq!(interpreter.type_of_name("answer").unwrap(), Type::int());
   }
 
   #[test]
   fn test_let_statement_polymorphic() {
-    let mut interp = Interpreter::new();
+    let mut interpreter = Interpreter::new();
     // let id = λx. x  — should be generalised to ∀a. a → a
-    interp
+    interpreter
       .process(Statement::Let {
         name: "id".to_string(),
-        ann: None,
+        annotation: None,
         value: Expr::Lambda {
           params: vec![("x".to_string(), None)],
           body: Box::new(Expr::Ident("x".to_string())),
@@ -2102,12 +2154,12 @@ mod statement_tests {
       })
       .unwrap();
 
-    let id_ty = interp.type_of_name("id").unwrap();
+    let id_type = interpreter.type_of_name("id").unwrap();
     // Should be a Forall.
     assert!(
-      matches!(id_ty, Type::Forall(_, _, _)),
+      matches!(id_type, Type::Forall(_, _, _)),
       "Expected ∀α. α → α, got {:?}",
-      id_ty
+      id_type
     );
 
     // Using id at two different types in a subsequent expression.
@@ -2122,18 +2174,18 @@ mod statement_tests {
       }),
       else_branch: Box::new(Expr::Literal(Literal::Int(0))),
     };
-    assert_eq!(interp.type_of(&expr).unwrap(), Type::int());
+    assert_eq!(interpreter.type_of(&expr).unwrap(), Type::int());
   }
 
   #[test]
   fn test_let_statement_with_annotation() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Let {
         name: "id".to_string(),
-        ann: Some(Type::forall(
+        annotation: Some(Type::forall(
           "a",
-          Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+          Type::arrow(Type::type_var("a"), Type::type_var("a")),
         )),
         value: Expr::Lambda {
           params: vec![("x".to_string(), None)],
@@ -2148,15 +2200,15 @@ mod statement_tests {
       callee: Box::new(Expr::Ident("id".to_string())),
       params: vec![Expr::Literal(Literal::Int(7))],
     };
-    assert_eq!(interp.type_of(&expr).unwrap(), Type::int());
+    assert_eq!(interpreter.type_of(&expr).unwrap(), Type::int());
   }
 
   #[test]
   fn test_let_statement_annotation_mismatch_fails() {
-    let mut interp = Interpreter::new();
-    let result = interp.process(Statement::Let {
+    let mut interpreter = Interpreter::new();
+    let result = interpreter.process(Statement::Let {
       name: "x".to_string(),
-      ann: Some(Type::int()),
+      annotation: Some(Type::int()),
       value: Expr::Literal(Literal::Bool(true)), // Bool ≠ Int
     });
     assert!(result.is_err());
@@ -2166,14 +2218,14 @@ mod statement_tests {
 
   #[test]
   fn test_constructor_used_in_expression() {
-    let mut interp = Interpreter::new();
+    let mut interpreter = Interpreter::new();
 
     // Register Maybe.
-    interp
+    interpreter
       .process(Statement::Type {
         name: "Maybe".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![
           ("Nothing".to_string(), vec![]),
           ("Just".to_string(), vec![Type::Con("a".to_string())]),
@@ -2186,39 +2238,39 @@ mod statement_tests {
       callee: Box::new(Expr::Ident("Just".to_string())),
       params: vec![Expr::Literal(Literal::Int(42))],
     };
-    let ty = interp.type_of(&expr).unwrap();
+    let typ = interpreter.type_of(&expr).unwrap();
     let expected = Type::App(
       Box::new(Type::Con("Maybe".to_string())),
       Box::new(Type::int()),
     );
-    assert_eq!(ty, expected);
+    assert_eq!(typ, expected);
   }
 
   #[test]
   fn test_multiple_statements_in_sequence() {
-    let mut interp = Interpreter::new();
+    let mut interpreter = Interpreter::new();
 
-    interp
+    interpreter
       .process(Statement::Let {
         name: "forty_two".to_string(),
-        ann: None,
+        annotation: None,
         value: Expr::Literal(Literal::Int(42)),
       })
       .unwrap();
 
-    interp
+    interpreter
       .process(Statement::Let {
         name: "is_answer".to_string(),
-        ann: None,
+        annotation: None,
         // Use forty_two — it should be in scope.
-        value: Expr::Annot {
+        value: Expr::Annotation {
           expr: Box::new(Expr::Ident("forty_two".to_string())),
-          ty: Type::int(),
+          ascribed_type: Type::int(),
         },
       })
       .unwrap();
 
-    assert_eq!(interp.type_of_name("is_answer").unwrap(), Type::int());
+    assert_eq!(interpreter.type_of_name("is_answer").unwrap(), Type::int());
   }
 }
 
@@ -2233,7 +2285,7 @@ mod resolve_tests {
   #[test]
   fn test_resolve_forall_body() {
     // ∀(a:*). a → Int  — the parser emits Con("a") for the bound variable.
-    let ty = Type::Forall(
+    let typ = Type::Forall(
       "a".to_string(),
       Kind::Star,
       Box::new(Type::Arrow(
@@ -2241,14 +2293,14 @@ mod resolve_tests {
         Box::new(Type::Con("Int".to_string())),
       )),
     );
-    let resolved = resolve_type(ty, &HashSet::new());
+    let resolved = resolve_type(typ, &HashSet::new());
     assert_eq!(
       resolved,
       Type::Forall(
         "a".to_string(),
         Kind::Star,
         Box::new(Type::Arrow(
-          Box::new(Type::TyVar("a".to_string())),
+          Box::new(Type::TypeVar("a".to_string())),
           Box::new(Type::Con("Int".to_string())),
         )),
       )
@@ -2257,14 +2309,14 @@ mod resolve_tests {
 
   #[test]
   fn test_resolve_does_not_affect_outer_con() {
-    let ty = Type::Con("Int".to_string());
-    assert_eq!(resolve_type(ty.clone(), &HashSet::new()), ty);
+    let typ = Type::Con("Int".to_string());
+    assert_eq!(resolve_type(typ.clone(), &HashSet::new()), typ);
   }
 
   #[test]
   fn test_resolve_shadowing() {
     // ∀(a:*). (∀(a:*). a) → a
-    let ty = Type::Forall(
+    let typ = Type::Forall(
       "a".to_string(),
       Kind::Star,
       Box::new(Type::Arrow(
@@ -2276,12 +2328,12 @@ mod resolve_tests {
         Box::new(Type::Con("a".to_string())),
       )),
     );
-    let resolved = resolve_type(ty, &HashSet::new());
+    let resolved = resolve_type(typ, &HashSet::new());
     if let Type::Forall(_, _, outer_body) = resolved {
       if let Type::Arrow(inner_forall, outer_a) = *outer_body {
-        assert_eq!(*outer_a, Type::TyVar("a".to_string()));
+        assert_eq!(*outer_a, Type::TypeVar("a".to_string()));
         if let Type::Forall(_, _, inner_body) = *inner_forall {
-          assert_eq!(*inner_body, Type::TyVar("a".to_string()));
+          assert_eq!(*inner_body, Type::TypeVar("a".to_string()));
         } else {
           panic!("Expected inner Forall");
         }
@@ -2305,8 +2357,8 @@ mod resolve_tests {
     let resolved = resolve_type(body, &bound);
     if let Type::Arrow(app, _) = resolved {
       if let Type::App(f, a) = *app {
-        assert_eq!(*f, Type::TyVar("a".to_string()));
-        assert_eq!(*a, Type::TyVar("b".to_string()));
+        assert_eq!(*f, Type::TypeVar("a".to_string()));
+        assert_eq!(*a, Type::TypeVar("b".to_string()));
       } else {
         panic!("Expected App");
       }
@@ -2328,15 +2380,15 @@ mod omega_tests {
   fn test_hkt_adt_functor_shape() {
     // type App (f: * → *) (a: *) = MkApp(f a)
     // kind of App: (* → *) → * → *
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "App".to_string(),
         params: vec![
           ("f".to_string(), Kind::arrow(Kind::Star, Kind::Star)),
           ("a".to_string(), Kind::Star),
         ],
-        ann: None,
+        annotation: None,
         constructors: vec![(
           "MkApp".to_string(),
           vec![Type::App(
@@ -2353,12 +2405,12 @@ mod omega_tests {
       Kind::arrow(Kind::Star, Kind::Star),
     );
     assert_eq!(
-      interp.kind_of(&Type::Con("App".to_string())).unwrap(),
+      interpreter.kind_of(&Type::Con("App".to_string())).unwrap(),
       expected_kind
     );
 
     // MkApp : ∀(f: * → *). ∀(a: *). f a → App f a
-    let mk_app_ty = interp.type_of_name("MkApp").unwrap();
+    let mk_app_type = interpreter.type_of_name("MkApp").unwrap();
     let expected = Type::Forall(
       "f".to_string(),
       Kind::arrow(Kind::Star, Kind::Star),
@@ -2367,30 +2419,30 @@ mod omega_tests {
         Kind::Star,
         Box::new(Type::Arrow(
           Box::new(Type::App(
-            Box::new(Type::TyVar("f".to_string())),
-            Box::new(Type::TyVar("a".to_string())),
+            Box::new(Type::TypeVar("f".to_string())),
+            Box::new(Type::TypeVar("a".to_string())),
           )),
           Box::new(Type::App(
             Box::new(Type::App(
               Box::new(Type::Con("App".to_string())),
-              Box::new(Type::TyVar("f".to_string())),
+              Box::new(Type::TypeVar("f".to_string())),
             )),
-            Box::new(Type::TyVar("a".to_string())),
+            Box::new(Type::TypeVar("a".to_string())),
           )),
         )),
       )),
     );
-    assert_eq!(mk_app_ty, expected);
+    assert_eq!(mk_app_type, expected);
   }
 
   #[test]
   fn test_hkt_field_wrong_kind_fails() {
     // type Bad (a: * → *) = MkBad(a)  — field `a` alone: kind * → *, not *
-    let mut interp = Interpreter::new();
-    let result = interp.process(Statement::Type {
+    let mut interpreter = Interpreter::new();
+    let result = interpreter.process(Statement::Type {
       name: "Bad".to_string(),
       params: vec![("a".to_string(), Kind::arrow(Kind::Star, Kind::Star))],
-      ann: None,
+      annotation: None,
       constructors: vec![("MkBad".to_string(), vec![Type::Con("a".to_string())])],
     });
     assert!(result.is_err());
@@ -2399,34 +2451,38 @@ mod omega_tests {
   #[test]
   fn test_kinded_forall_kind_checks() {
     // ∀(f: * → *). f Int → f Bool  — well-kinded, result is *
-    let reg = TypeRegistry::new();
-    let ty = Type::Forall(
+    let registry = TypeRegistry::new();
+    let typ = Type::Forall(
       "f".to_string(),
       Kind::arrow(Kind::Star, Kind::Star),
       Box::new(Type::Arrow(
         Box::new(Type::App(
-          Box::new(Type::TyVar("f".to_string())),
+          Box::new(Type::TypeVar("f".to_string())),
           Box::new(Type::int()),
         )),
         Box::new(Type::App(
-          Box::new(Type::TyVar("f".to_string())),
+          Box::new(Type::TypeVar("f".to_string())),
           Box::new(Type::bool()),
         )),
       )),
     );
-    assert_eq!(reg.kind_of(&ty, &KindEnv::new()).unwrap(), Kind::Star);
+    assert_eq!(registry.kind_of(&typ, &KindEnv::new()).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_kinded_forall_body_ill_kinded_fails() {
     // ∀(f: * → *). f  — body has kind * → *, not *
-    let reg = TypeRegistry::new();
-    let ty = Type::Forall(
+    let registry = TypeRegistry::new();
+    let typ = Type::Forall(
       "f".to_string(),
       Kind::arrow(Kind::Star, Kind::Star),
-      Box::new(Type::TyVar("f".to_string())),
+      Box::new(Type::TypeVar("f".to_string())),
     );
-    assert!(reg.check_kind(&ty, &Kind::Star, &KindEnv::new()).is_err());
+    assert!(
+      registry
+        .check_kind(&typ, &Kind::Star, &KindEnv::new())
+        .is_err()
+    );
   }
 
   #[test]
@@ -2437,7 +2493,7 @@ mod omega_tests {
       "f".to_string(),
       Kind::arrow(Kind::Star, Kind::Star),
       Box::new(Type::App(
-        Box::new(Type::TyVar("f".to_string())),
+        Box::new(Type::TypeVar("f".to_string())),
         Box::new(Type::int()),
       )),
     );
@@ -2445,7 +2501,7 @@ mod omega_tests {
       "a".to_string(),
       Kind::Star,
       Box::new(Type::Arrow(
-        Box::new(Type::TyVar("a".to_string())),
+        Box::new(Type::TypeVar("a".to_string())),
         Box::new(Type::int()),
       )),
     );
@@ -2455,28 +2511,28 @@ mod omega_tests {
   #[test]
   fn test_ty_abs_higher_kind_normalizes() {
     // (Λ(f: * → *). f Int) Maybe  →  Maybe Int
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Maybe".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![],
       })
       .unwrap();
 
-    let ty = Type::App(
-      Box::new(Type::ty_abs(
+    let typ = Type::App(
+      Box::new(Type::type_abs(
         "f",
         Kind::arrow(Kind::Star, Kind::Star),
         Type::App(
-          Box::new(Type::TyVar("f".to_string())),
+          Box::new(Type::TypeVar("f".to_string())),
           Box::new(Type::int()),
         ),
       )),
       Box::new(Type::Con("Maybe".to_string())),
     );
-    let normed = ty.normalize();
+    let normed = typ.normalize();
     assert_eq!(
       normed,
       Type::App(
@@ -2484,13 +2540,13 @@ mod omega_tests {
         Box::new(Type::int()),
       )
     );
-    assert_eq!(interp.kind_of(&normed).unwrap(), Kind::Star);
+    assert_eq!(interpreter.kind_of(&normed).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_kinded_forall_annotation_kind_checks_as_star() {
     // ∀(f: * → *). ∀(a: *). ∀(b: *). (a → b) → f a → f b
-    let interp = Interpreter::new();
+    let interpreter = Interpreter::new();
     let fmap_type = Type::Forall(
       "f".to_string(),
       Kind::arrow(Kind::Star, Kind::Star),
@@ -2502,29 +2558,29 @@ mod omega_tests {
           Kind::Star,
           Box::new(Type::Arrow(
             Box::new(Type::Arrow(
-              Box::new(Type::TyVar("a".to_string())),
-              Box::new(Type::TyVar("b".to_string())),
+              Box::new(Type::TypeVar("a".to_string())),
+              Box::new(Type::TypeVar("b".to_string())),
             )),
             Box::new(Type::Arrow(
               Box::new(Type::App(
-                Box::new(Type::TyVar("f".to_string())),
-                Box::new(Type::TyVar("a".to_string())),
+                Box::new(Type::TypeVar("f".to_string())),
+                Box::new(Type::TypeVar("a".to_string())),
               )),
               Box::new(Type::App(
-                Box::new(Type::TyVar("f".to_string())),
-                Box::new(Type::TyVar("b".to_string())),
+                Box::new(Type::TypeVar("f".to_string())),
+                Box::new(Type::TypeVar("b".to_string())),
               )),
             )),
           )),
         )),
       )),
     );
-    assert_eq!(interp.kind_of(&fmap_type).unwrap(), Kind::Star);
+    assert_eq!(interpreter.kind_of(&fmap_type).unwrap(), Kind::Star);
   }
 }
 
 // ==============================================================================
-// Tests — Type aliases (Statement::Type with ann)
+// Tests — Type aliases (Statement::Type with annotation)
 // ==============================================================================
 
 #[cfg(test)]
@@ -2534,19 +2590,21 @@ mod alias_tests {
   #[test]
   fn test_zero_param_alias() {
     // type MyInt = Int
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "MyInt".to_string(),
         params: vec![],
-        ann: Some(Type::Con("Int".to_string())),
+        annotation: Some(Type::Con("Int".to_string())),
         constructors: vec![],
       })
       .unwrap();
 
     // Kind of MyInt is *
     assert_eq!(
-      interp.kind_of(&Type::Con("MyInt".to_string())).unwrap(),
+      interpreter
+        .kind_of(&Type::Con("MyInt".to_string()))
+        .unwrap(),
       Kind::Star
     );
   }
@@ -2554,12 +2612,12 @@ mod alias_tests {
   #[test]
   fn test_one_param_alias_kind() {
     // type List2 (a: *) = List a  — but List isn't registered, so use Maybe
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Maybe".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![
           ("Nothing".to_string(), vec![]),
           ("Just".to_string(), vec![Type::Con("a".to_string())]),
@@ -2568,13 +2626,13 @@ mod alias_tests {
       .unwrap();
 
     // type MaybeAlias (a: *) = Maybe a
-    interp
+    interpreter
       .process(Statement::Type {
         name: "MaybeAlias".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: Some(Type::App(
+        annotation: Some(Type::App(
           Box::new(Type::Con("Maybe".to_string())),
-          Box::new(Type::Con("a".to_string())), // resolve_type converts → TyVar("a")
+          Box::new(Type::Con("a".to_string())), // resolve_type converts → TypeVar("a")
         )),
         constructors: vec![],
       })
@@ -2582,7 +2640,7 @@ mod alias_tests {
 
     // MaybeAlias alone: * → *
     assert_eq!(
-      interp
+      interpreter
         .kind_of(&Type::Con("MaybeAlias".to_string()))
         .unwrap(),
       Kind::arrow(Kind::Star, Kind::Star)
@@ -2593,31 +2651,31 @@ mod alias_tests {
       Box::new(Type::Con("MaybeAlias".to_string())),
       Box::new(Type::int()),
     );
-    assert_eq!(interp.kind_of(&applied).unwrap(), Kind::Star);
+    assert_eq!(interpreter.kind_of(&applied).unwrap(), Kind::Star);
   }
 
   #[test]
   fn test_hkt_alias() {
     // type Id (f: * → *) = f   — alias for an HKT param
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Maybe".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![],
       })
       .unwrap();
 
     // type WrapF (f: * → *) (a: *) = f a
-    interp
+    interpreter
       .process(Statement::Type {
         name: "WrapF".to_string(),
         params: vec![
           ("f".to_string(), Kind::arrow(Kind::Star, Kind::Star)),
           ("a".to_string(), Kind::Star),
         ],
-        ann: Some(Type::App(
+        annotation: Some(Type::App(
           Box::new(Type::Con("f".to_string())),
           Box::new(Type::Con("a".to_string())),
         )),
@@ -2627,7 +2685,9 @@ mod alias_tests {
 
     // WrapF: (* → *) → * → *
     assert_eq!(
-      interp.kind_of(&Type::Con("WrapF".to_string())).unwrap(),
+      interpreter
+        .kind_of(&Type::Con("WrapF".to_string()))
+        .unwrap(),
       Kind::arrow(
         Kind::arrow(Kind::Star, Kind::Star),
         Kind::arrow(Kind::Star, Kind::Star),
@@ -2638,20 +2698,20 @@ mod alias_tests {
   #[test]
   fn test_alias_body_ill_kinded_fails() {
     // type Bad = Maybe   — Maybe has kind * → *, not *
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Maybe".to_string(),
         params: vec![("a".to_string(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![],
       })
       .unwrap();
 
-    let result = interp.process(Statement::Type {
+    let result = interpreter.process(Statement::Type {
       name: "Bad".to_string(),
       params: vec![],
-      ann: Some(Type::Con("Maybe".to_string())), // kind * → *, not *
+      annotation: Some(Type::Con("Maybe".to_string())), // kind * → *, not *
       constructors: vec![],
     });
     assert!(result.is_err());
@@ -2660,11 +2720,11 @@ mod alias_tests {
   #[test]
   fn test_alias_unknown_rhs_fails() {
     // type Bad = Nonexistent
-    let mut interp = Interpreter::new();
-    let result = interp.process(Statement::Type {
+    let mut interpreter = Interpreter::new();
+    let result = interpreter.process(Statement::Type {
       name: "Bad".to_string(),
       params: vec![],
-      ann: Some(Type::Con("Nonexistent".to_string())),
+      annotation: Some(Type::Con("Nonexistent".to_string())),
       constructors: vec![],
     });
     assert!(result.is_err());
@@ -2706,60 +2766,64 @@ mod type_method_tests {
   use super::*;
   #[test]
   fn subst_ty_replaces_free_var() {
-    assert_eq!(Type::ty_var("a").subst_ty("a", &Type::int()), Type::int());
+    assert_eq!(
+      Type::type_var("a").subst_type("a", &Type::int()),
+      Type::int()
+    );
   }
   #[test]
   fn subst_ty_skips_bound_forall_var() {
-    let ty = Type::forall("a", Type::ty_var("a"));
-    assert_eq!(ty.subst_ty("a", &Type::int()), ty);
+    let typ = Type::forall("a", Type::type_var("a"));
+    assert_eq!(typ.subst_type("a", &Type::int()), typ);
   }
   #[test]
   fn subst_ty_skips_bound_tyabs_var() {
-    let ty = Type::ty_abs("a", Kind::Star, Type::ty_var("a"));
-    assert_eq!(ty.subst_ty("a", &Type::int()), ty);
+    let typ = Type::type_abs("a", Kind::Star, Type::type_var("a"));
+    assert_eq!(typ.subst_type("a", &Type::int()), typ);
   }
   #[test]
   fn subst_ty_recurses_under_arrow() {
     assert_eq!(
-      Type::arrow(Type::ty_var("a"), Type::ty_var("b")).subst_ty("a", &Type::int()),
-      Type::arrow(Type::int(), Type::ty_var("b"))
+      Type::arrow(Type::type_var("a"), Type::type_var("b")).subst_type("a", &Type::int()),
+      Type::arrow(Type::int(), Type::type_var("b"))
     );
   }
   #[test]
   fn free_ty_vars_collects_named_only() {
     let fv = Type::arrow(
-      Type::ty_var("a"),
-      Type::Con("F".into()).app(Type::ty_var("b")),
+      Type::type_var("a"),
+      Type::Con("F".into()).app(Type::type_var("b")),
     )
-    .free_ty_vars();
+    .free_type_vars();
     assert!(fv.contains("a") && fv.contains("b") && fv.len() == 2);
   }
   #[test]
   fn free_ty_vars_removes_forall_bound() {
-    let fv = Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("b"))).free_ty_vars();
+    let fv =
+      Type::forall("a", Type::arrow(Type::type_var("a"), Type::type_var("b"))).free_type_vars();
     assert!(!fv.contains("a") && fv.contains("b") && fv.len() == 1);
   }
   #[test]
   fn free_unif_vars_collects_ids() {
-    let fv = Type::arrow(Type::Var(0), Type::Var(1)).free_unif_vars();
+    let fv = Type::arrow(Type::Var(0), Type::Var(1)).free_unification_vars();
     assert!(fv.contains(&0) && fv.contains(&1) && fv.len() == 2);
   }
   #[test]
   fn free_unif_vars_ignores_named() {
-    assert!(Type::ty_var("a").free_unif_vars().is_empty());
+    assert!(Type::type_var("a").free_unification_vars().is_empty());
   }
   #[test]
   fn normalize_keeps_app_of_con() {
-    let ty = Type::Con("F".into()).app(Type::int());
-    assert_eq!(ty.clone().normalize(), ty);
+    let typ = Type::Con("F".into()).app(Type::int());
+    assert_eq!(typ.clone().normalize(), typ);
   }
   #[test]
   fn normalize_reduces_under_forall() {
-    let ty = Type::forall(
+    let typ = Type::forall(
       "a",
-      Type::ty_abs("a", Kind::Star, Type::ty_var("a")).app(Type::int()),
+      Type::type_abs("a", Kind::Star, Type::type_var("a")).app(Type::int()),
     );
-    assert_eq!(ty.normalize(), Type::forall("a", Type::int()));
+    assert_eq!(typ.normalize(), Type::forall("a", Type::int()));
   }
   #[test]
   fn kind_n_ary_builds_arrow_chain() {
@@ -2791,7 +2855,7 @@ mod type_method_tests {
     assert_eq!(
       format!(
         "{}",
-        Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a")))
+        Type::forall("a", Type::arrow(Type::type_var("a"), Type::type_var("a")))
       ),
       "∀a. a → a"
     );
@@ -2815,7 +2879,7 @@ mod checker_coverage_tests {
     let mut c = TypeChecker::new();
     c.define(
       "id",
-      Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a"))),
+      Type::forall("a", Type::arrow(Type::type_var("a"), Type::type_var("a"))),
     );
     let e = Expr::Call {
       callee: Box::new(Expr::Ident("id".into())),
@@ -2825,17 +2889,17 @@ mod checker_coverage_tests {
   }
   #[test]
   fn annot_accepts_matching_type() {
-    let e = Expr::Annot {
+    let e = Expr::Annotation {
       expr: Box::new(Expr::Literal(Literal::Int(1))),
-      ty: Type::int(),
+      ascribed_type: Type::int(),
     };
     assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
   }
   #[test]
   fn annot_rejects_mismatched_type() {
-    let e = Expr::Annot {
+    let e = Expr::Annotation {
       expr: Box::new(Expr::Literal(Literal::Int(1))),
-      ty: Type::bool(),
+      ascribed_type: Type::bool(),
     };
     assert!(TypeChecker::new().type_of(&e).is_err());
   }
@@ -2849,9 +2913,9 @@ mod checker_coverage_tests {
         constructors: vec![],
       },
     );
-    let e = Expr::Annot {
+    let e = Expr::Annotation {
       expr: Box::new(Expr::Literal(Literal::Int(1))),
-      ty: Type::Con("Maybe".into()),
+      ascribed_type: Type::Con("Maybe".into()),
     };
     assert!(c.type_of(&e).is_err());
   }
@@ -2941,28 +3005,28 @@ mod interpreter_coverage_tests {
   use super::*;
   #[test]
   fn let_intrinsic_binds_name_without_value() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::LetIntrinsic {
         name: "magic".into(),
-        ann: Type::arrow(Type::int(), Type::int()),
+        annotation: Type::arrow(Type::int(), Type::int()),
       })
       .unwrap();
     assert_eq!(
-      interp.type_of_name("magic").unwrap(),
+      interpreter.type_of_name("magic").unwrap(),
       Type::arrow(Type::int(), Type::int())
     );
     let e = Expr::Call {
       callee: Box::new(Expr::Ident("magic".into())),
       params: vec![Expr::Literal(Literal::Int(1))],
     };
-    assert_eq!(interp.type_of(&e).unwrap(), Type::int());
+    assert_eq!(interpreter.type_of(&e).unwrap(), Type::int());
   }
   #[test]
   fn expr_statement_yields_its_type() {
-    let mut interp = Interpreter::new();
+    let mut interpreter = Interpreter::new();
     assert_eq!(
-      interp
+      interpreter
         .process(Statement::Expr(Expr::Literal(Literal::Int(42))))
         .unwrap(),
       Type::int()
@@ -2970,47 +3034,47 @@ mod interpreter_coverage_tests {
   }
   #[test]
   fn process_stmts_returns_type_per_statement() {
-    let mut interp = Interpreter::new();
+    let mut interpreter = Interpreter::new();
     let stmts = vec![
       Statement::Let {
         name: "x".into(),
-        ann: None,
+        annotation: None,
         value: Expr::Literal(Literal::Int(1)),
       },
       Statement::Expr(Expr::Ident("x".into())),
     ];
-    let tys = interp.process_stmts(&stmts).unwrap();
+    let tys = interpreter.process_stmts(&stmts).unwrap();
     assert_eq!(tys.len(), 2);
     assert_eq!(tys.last().unwrap(), &Type::int());
   }
   #[test]
   fn zero_param_adt_constructor_has_base_type() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Color".into(),
         params: vec![],
-        ann: None,
+        annotation: None,
         constructors: vec![("Red".into(), vec![]), ("Green".into(), vec![])],
       })
       .unwrap();
     assert_eq!(
-      interp.type_of_name("Red").unwrap(),
+      interpreter.type_of_name("Red").unwrap(),
       Type::Con("Color".into())
     );
     assert_eq!(
-      interp.kind_of(&Type::Con("Color".into())).unwrap(),
+      interpreter.kind_of(&Type::Con("Color".into())).unwrap(),
       Kind::Star
     );
   }
   #[test]
   fn multi_field_constructor_applies_to_two_args() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Pair".into(),
         params: vec![("a".into(), Kind::Star), ("b".into(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![(
           "MkPair".into(),
           vec![Type::Con("a".into()), Type::Con("b".into())],
@@ -3025,18 +3089,18 @@ mod interpreter_coverage_tests {
       ],
     };
     assert_eq!(
-      interp.type_of(&e).unwrap(),
+      interpreter.type_of(&e).unwrap(),
       Type::Con("Pair".into()).app(Type::int()).app(Type::bool())
     );
   }
   #[test]
   fn polymorphic_constructor_instantiates_per_use() {
-    let mut interp = Interpreter::new();
-    interp
+    let mut interpreter = Interpreter::new();
+    interpreter
       .process(Statement::Type {
         name: "Box".into(),
         params: vec![("a".into(), Kind::Star)],
-        ann: None,
+        annotation: None,
         constructors: vec![("MkBox".into(), vec![Type::Con("a".into())])],
       })
       .unwrap();
@@ -3049,11 +3113,11 @@ mod interpreter_coverage_tests {
       params: vec![Expr::Literal(Literal::Bool(true))],
     };
     assert_eq!(
-      interp.type_of(&e1).unwrap(),
+      interpreter.type_of(&e1).unwrap(),
       Type::Con("Box".into()).app(Type::int())
     );
     assert_eq!(
-      interp.type_of(&e2).unwrap(),
+      interpreter.type_of(&e2).unwrap(),
       Type::Con("Box".into()).app(Type::bool())
     );
   }
@@ -3066,14 +3130,14 @@ mod interpreter_coverage_tests {
 mod system_f_coverage_tests {
   use super::*;
   fn poly_const() -> Expr {
-    Expr::TyLam {
-      ty_param: "a".into(),
-      body: Box::new(Expr::TyLam {
-        ty_param: "b".into(),
+    Expr::TypeLambda {
+      type_param: "a".into(),
+      body: Box::new(Expr::TypeLambda {
+        type_param: "b".into(),
         body: Box::new(Expr::Lambda {
           params: vec![
-            ("x".into(), Some(Type::ty_var("a"))),
-            ("y".into(), Some(Type::ty_var("b"))),
+            ("x".into(), Some(Type::type_var("a"))),
+            ("y".into(), Some(Type::type_var("b"))),
           ],
           body: Box::new(Expr::Ident("x".into())),
           return_type: None,
@@ -3083,18 +3147,18 @@ mod system_f_coverage_tests {
   }
   #[test]
   fn nested_ty_lam_produces_nested_forall() {
-    let ty = TypeChecker::new().type_of(&poly_const()).unwrap();
-    assert!(matches!(ty, Type::Forall(_, _, ref b) if matches!(**b, Type::Forall(_, _, _))));
+    let typ = TypeChecker::new().type_of(&poly_const()).unwrap();
+    assert!(matches!(typ, Type::Forall(_, _, ref b) if matches!(**b, Type::Forall(_, _, _))));
   }
   #[test]
   fn nested_ty_app_then_call_returns_first_arg_type() {
     let e = Expr::Call {
-      callee: Box::new(Expr::TyApp {
-        expr: Box::new(Expr::TyApp {
+      callee: Box::new(Expr::TypeApply {
+        expr: Box::new(Expr::TypeApply {
           expr: Box::new(poly_const()),
-          ty: Box::new(Type::int()),
+          typ: Box::new(Type::int()),
         }),
-        ty: Box::new(Type::bool()),
+        typ: Box::new(Type::bool()),
       }),
       params: vec![
         Expr::Literal(Literal::Int(1)),
@@ -3105,18 +3169,18 @@ mod system_f_coverage_tests {
   }
   #[test]
   fn ty_app_then_call_instantiates_monotype() {
-    let id = Expr::TyLam {
-      ty_param: "a".into(),
+    let id = Expr::TypeLambda {
+      type_param: "a".into(),
       body: Box::new(Expr::Lambda {
-        params: vec![("x".into(), Some(Type::ty_var("a")))],
+        params: vec![("x".into(), Some(Type::type_var("a")))],
         body: Box::new(Expr::Ident("x".into())),
         return_type: None,
       }),
     };
     let e = Expr::Call {
-      callee: Box::new(Expr::TyApp {
+      callee: Box::new(Expr::TypeApply {
         expr: Box::new(id),
-        ty: Box::new(Type::int()),
+        typ: Box::new(Type::int()),
       }),
       params: vec![Expr::Literal(Literal::Int(7))],
     };
@@ -3129,7 +3193,7 @@ mod system_f_coverage_tests {
         "f".into(),
         Some(Type::forall(
           "a",
-          Type::arrow(Type::ty_var("a"), Type::ty_var("a")),
+          Type::arrow(Type::type_var("a"), Type::type_var("a")),
         )),
       )],
       body: Box::new(Expr::Call {
@@ -3141,7 +3205,7 @@ mod system_f_coverage_tests {
     assert_eq!(
       TypeChecker::new().type_of(&f).unwrap(),
       Type::arrow(
-        Type::forall("a", Type::arrow(Type::ty_var("a"), Type::ty_var("a"))),
+        Type::forall("a", Type::arrow(Type::type_var("a"), Type::type_var("a"))),
         Type::int()
       )
     );
@@ -3156,18 +3220,18 @@ mod system_f_coverage_tests {
         constructors: vec![],
       },
     );
-    let id = Expr::TyLam {
-      ty_param: "a".into(),
+    let id = Expr::TypeLambda {
+      type_param: "a".into(),
       body: Box::new(Expr::Lambda {
-        params: vec![("x".into(), Some(Type::ty_var("a")))],
+        params: vec![("x".into(), Some(Type::type_var("a")))],
         body: Box::new(Expr::Ident("x".into())),
         return_type: None,
       }),
     };
     // id : ∀(a:*). a → a; Maybe : * → * — applying at Maybe must be rejected
-    let e = Expr::TyApp {
+    let e = Expr::TypeApply {
       expr: Box::new(id),
-      ty: Box::new(Type::Con("Maybe".into())),
+      typ: Box::new(Type::Con("Maybe".into())),
     };
     assert!(c.type_of(&e).is_err());
   }

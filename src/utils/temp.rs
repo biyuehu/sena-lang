@@ -9,7 +9,7 @@ use sena_types::{self, Kind, Type};
 
 fn convert_type(te: TypeExpr) -> Type {
   match te {
-    TypeExpr::Var(name) => Type::TyVar(name),
+    TypeExpr::Var(name) => Type::TypeVar(name),
 
     TypeExpr::Con(name) => Type::Con(name),
 
@@ -27,8 +27,8 @@ fn convert_type(te: TypeExpr) -> Type {
         Type::Forall(name, ast_kind_to_sena_types(kind), Box::new(acc))
       }),
 
-    // Lambda((param, param_kind), body) → TyAbs
-    TypeExpr::Lambda((param, param_kind), body) => Type::TyAbs {
+    // Lambda((param, param_kind), body) → TypeAbs
+    TypeExpr::Lambda((param, param_kind), body) => Type::TypeAbs {
       param,
       kind: convert_kind(*param_kind),
       body: Box::new(convert_type(*body)),
@@ -66,8 +66,8 @@ fn convert_type_opt(te: Option<TypeExpr>) -> Option<Type> {
 
 // ── Literal ───────────────────────────────────────────────────────────────────
 
-fn convert_literal(lit: OldLiteral) -> sena_types::Literal {
-  match lit {
+fn convert_literal(literal: OldLiteral) -> sena_types::Literal {
+  match literal {
     OldLiteral::String(s) => sena_types::Literal::String(s),
     OldLiteral::Char(c) => sena_types::Literal::Char(c),
     OldLiteral::Int(i) => sena_types::Literal::Int(i),
@@ -82,7 +82,7 @@ fn convert_literal(lit: OldLiteral) -> sena_types::Literal {
 
 fn convert_expr(expr: OldExpr) -> sena_types::Expr {
   match expr {
-    OldExpr::Literal(lit) => sena_types::Expr::Literal(convert_literal(lit)),
+    OldExpr::Literal(literal) => sena_types::Expr::Literal(convert_literal(literal)),
 
     OldExpr::Ident(name) => sena_types::Expr::Ident(name),
 
@@ -108,7 +108,7 @@ fn convert_expr(expr: OldExpr) -> sena_types::Expr {
     } => sena_types::Expr::Lambda {
       params: params
         .into_iter()
-        .map(|(name, ann)| (name, convert_type_opt(ann)))
+        .map(|(name, annotation)| (name, convert_type_opt(annotation)))
         .collect(),
       body: Box::new(convert_expr(*body)),
       return_type: convert_type_opt(return_type),
@@ -131,7 +131,7 @@ fn convert_expr(expr: OldExpr) -> sena_types::Expr {
       body,
     } => sena_types::Expr::Let {
       name,
-      ann: convert_type_opt(type_annotation),
+      annotation: convert_type_opt(type_annotation),
       value: Box::new(convert_expr(*value)),
       body: Box::new(convert_expr(*body)),
     },
@@ -167,7 +167,7 @@ fn desugar_block_inner(
       value,
     }) => sena_types::Expr::Let {
       name,
-      ann: convert_type_opt(type_annotation),
+      annotation: convert_type_opt(type_annotation),
       value: Box::new(convert_expr(*value)),
       body: Box::new(desugar_block_inner(iter)),
     },
@@ -178,14 +178,15 @@ fn desugar_block_inner(
   }
 }
 
-// ── TypeVariant → (ctor_name, field_types) ────────────────────────────────────
+// ── TypeVariant → (constructor_name, field_types) ────────────────────────────────────
 
 fn convert_variant(v: TypeVariant) -> (String, Vec<Type>) {
   let fields = match v.fields {
     TypeVariantFields::Tuple(tys) => tys.into_iter().map(convert_type).collect(),
-    TypeVariantFields::Record(fields) => {
-      fields.into_iter().map(|(_, ty)| convert_type(ty)).collect()
-    }
+    TypeVariantFields::Record(fields) => fields
+      .into_iter()
+      .map(|(_, typ)| convert_type(typ))
+      .collect(),
     TypeVariantFields::Unit => vec![],
   };
   (v.name, fields)
@@ -201,7 +202,7 @@ fn convert_stmt(stmt: Stmt) -> Option<sena_types::Statement> {
       value,
     } => Some(sena_types::Statement::Let {
       name,
-      ann: convert_type_opt(type_annotation),
+      annotation: convert_type_opt(type_annotation),
       value: convert_expr(*value),
     }),
 
@@ -221,7 +222,7 @@ fn convert_stmt(stmt: Stmt) -> Option<sena_types::Statement> {
       Some(sena_types::Statement::Type {
         name,
         params: sena_types_params,
-        ann: None, // type alias 路径由调用方处理或后续 pass 补
+        annotation: None, // type alias 路径由调用方处理或后续 pass 补
         constructors,
       })
     }
@@ -238,7 +239,7 @@ fn convert_stmt(stmt: Stmt) -> Option<sena_types::Statement> {
       type_annotation,
     } => Some(sena_types::Statement::LetIntrinsic {
       name,
-      ann: convert_type(type_annotation),
+      annotation: convert_type(type_annotation),
     }),
   }
 }
