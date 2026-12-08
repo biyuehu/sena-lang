@@ -1460,10 +1460,45 @@ impl Interpreter {
   }
 
   pub fn process_stmts(&mut self, stmts: &[Statement]) -> Result<Vec<Type>, String> {
-    stmts
-      .iter()
-      .map(|stmt| self.process(stmt.clone()))
-      .collect()
+    let mut results = Vec::new();
+    let mut group: Vec<Statement> = Vec::new();
+    for stmt in stmts {
+      if matches!(stmt, Statement::Let { .. }) {
+        group.push(stmt.clone());
+      } else {
+        self.flush_let_group(&mut group, &mut results)?;
+        results.push(self.process(stmt.clone())?);
+      }
+    }
+    self.flush_let_group(&mut group, &mut results)?;
+    Ok(results)
+  }
+
+  /// Consecutive top-level `let`s form a mutually recursive binding group
+  /// (Haskell-style, no marker): all names are bound before any value is inferred.
+  fn flush_let_group(
+    &mut self,
+    group: &mut Vec<Statement>,
+    results: &mut Vec<Type>,
+  ) -> Result<(), String> {
+    if group.is_empty() {
+      return Ok(());
+    }
+    let lets: Vec<(String, Option<Type>, Expr)> = group
+      .drain(..)
+      .map(|s| match s {
+        Statement::Let {
+          name,
+          annotation,
+          value,
+        } => (name, annotation, value),
+        _ => unreachable!(),
+      })
+      .collect();
+    let n = lets.len();
+    self.process_let_group(lets)?;
+    results.extend(std::iter::repeat(Type::unit()).take(n));
+    Ok(())
   }
 
   pub fn process(&mut self, stmt: Statement) -> Result<Type, String> {
@@ -1648,6 +1683,64 @@ impl Interpreter {
 
     state.constraints = outer;
     self.checker.env.insert(name, poly_type);
+    Ok(())
+  }
+
+  /// Check a mutually recursive binding group: bind every name monomorphically
+  /// first, infer all values against that shared environment, then generalize.
+  fn process_let_group(&mut self, lets: Vec<(String, Option<Type>, Expr)>) -> Result<(), String> {
+    let mut resolved = Vec::with_capacity(lets.len());
+    for (name, annotation, value) in lets {
+      let annotation = match annotation {
+        Some(t) => {
+          let r = resolve_type(t, &HashSet::new());
+          self
+            .checker
+            .registry
+            .check_kind(&r, &Kind::Star, &KindEnv::new())
+            .map_err(|e| format!("Annotation for '{}': {}", name, e))?;
+          Some(r)
+        }
+        None => None,
+      };
+      resolved.push((name, annotation, value));
+    }
+    let mut state = InferState::new();
+    let mut rec_env = TypeEnv::extend(self.checker.env.clone());
+    let monos: Vec<Type> = resolved
+      .iter()
+      .map(|(name, _, _)| {
+        let m = state.fresh_var();
+        rec_env.insert(name.clone(), m.clone());
+        m
+      })
+      .collect();
+    for ((_, annotation, value), mono) in resolved.iter().zip(monos.iter()) {
+      let inferred = TypeChecker::infer(
+        value,
+        &rec_env,
+        &mut state,
+        &self.checker.registry,
+        &KindEnv::new(),
+      )?;
+      match annotation {
+        Some(a) => {
+          let inst = state.instantiate(a);
+          state.push_constraint(inferred, inst.clone());
+          state.push_constraint(mono.clone(), inst);
+        }
+        None => state.push_constraint(mono.clone(), inferred),
+      }
+    }
+    state.solve_constraints(&self.checker.registry)?;
+    let env_free = state.env_free_unification_vars(&self.checker.env);
+    for ((name, annotation, _), mono) in resolved.iter().zip(monos.iter()) {
+      let poly = match annotation {
+        Some(a) => a.clone(),
+        None => state.generalize(mono, &env_free),
+      };
+      self.checker.env.insert(name.clone(), poly);
+    }
     Ok(())
   }
 
@@ -3907,5 +4000,110 @@ mod case_tests {
       )],
     };
     assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+}
+#[cfg(test)]
+mod mutual_recursion_tests {
+  use super::*;
+  fn call(name: &str, arg: Expr) -> Expr {
+    Expr::Call {
+      callee: Box::new(Expr::Ident(name.into())),
+      params: vec![arg],
+    }
+  }
+  fn lam_int(body: Expr) -> Expr {
+    Expr::Lambda {
+      params: vec![("n".into(), Some(Type::int()))],
+      body: Box::new(body),
+      return_type: None,
+    }
+  }
+  fn let_int(name: &str, value: Expr) -> Statement {
+    Statement::Let {
+      name: name.into(),
+      annotation: Some(Type::arrow(Type::int(), Type::int())),
+      value,
+    }
+  }
+  #[test]
+  fn mutual_recursion_annotated() {
+    let mut i = Interpreter::new();
+    let stmts = vec![
+      let_int("f", lam_int(call("g", Expr::Ident("n".into())))),
+      let_int("g", lam_int(call("f", Expr::Ident("n".into())))),
+      Statement::Expr(call("f", Expr::Literal(Literal::Int(0)))),
+    ];
+    let tys = i.process_stmts(&stmts).unwrap();
+    assert_eq!(tys.last().unwrap(), &Type::int());
+    assert_eq!(
+      i.type_of_name("f").unwrap(),
+      Type::arrow(Type::int(), Type::int())
+    );
+  }
+  #[test]
+  fn mutual_recursion_inferred_generalizes() {
+    let mut i = Interpreter::new();
+    let stmts = vec![
+      Statement::Let {
+        name: "f".into(),
+        annotation: None,
+        value: Expr::Lambda {
+          params: vec![("x".into(), None)],
+          body: Box::new(call("g", Expr::Ident("x".into()))),
+          return_type: None,
+        },
+      },
+      Statement::Let {
+        name: "g".into(),
+        annotation: None,
+        value: Expr::Lambda {
+          params: vec![("x".into(), None)],
+          body: Box::new(call("f", Expr::Ident("x".into()))),
+          return_type: None,
+        },
+      },
+    ];
+    i.process_stmts(&stmts).unwrap();
+    assert!(matches!(
+      i.type_of_name("f").unwrap(),
+      Type::Forall(_, _, _)
+    ));
+    assert!(matches!(
+      i.type_of_name("g").unwrap(),
+      Type::Forall(_, _, _)
+    ));
+  }
+  #[test]
+  fn mutual_recursion_three_way_cycle() {
+    let mut i = Interpreter::new();
+    let stmts = vec![
+      let_int("f", lam_int(call("g", Expr::Ident("n".into())))),
+      let_int("g", lam_int(call("h", Expr::Ident("n".into())))),
+      let_int("h", lam_int(call("f", Expr::Ident("n".into())))),
+    ];
+    i.process_stmts(&stmts).unwrap();
+    assert_eq!(
+      i.type_of_name("h").unwrap(),
+      Type::arrow(Type::int(), Type::int())
+    );
+  }
+  #[test]
+  fn non_let_breaks_group_but_later_sees_earlier() {
+    let mut i = Interpreter::new();
+    let stmts = vec![
+      let_int("f", lam_int(Expr::Ident("n".into()))),
+      Statement::Type {
+        name: "T".into(),
+        params: vec![],
+        annotation: None,
+        constructors: vec![],
+      },
+      let_int("g", lam_int(call("f", Expr::Ident("n".into())))),
+    ];
+    i.process_stmts(&stmts).unwrap();
+    assert_eq!(
+      i.type_of_name("g").unwrap(),
+      Type::arrow(Type::int(), Type::int())
+    );
   }
 }
