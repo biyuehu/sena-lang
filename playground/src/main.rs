@@ -2,12 +2,12 @@ use leptos::prelude::*;
 use playground::App;
 
 fn main() {
-    _ = console_log::init_with_level(log::Level::Debug);
-    console_error_panic_hook::set_once();
+  _ = console_log::init_with_level(log::Level::Debug);
+  console_error_panic_hook::set_once();
 
-    mount_to_body(|| {
-        view! {
-            <App />
-        }
-    })
+  mount_to_body(|| {
+    view! {
+        <App />
+    }
+  })
 }
