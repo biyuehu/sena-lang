@@ -107,6 +107,7 @@ pub enum Type {
   /// **λω** — type-level lambda: `Λ(param : kind). body`.
   /// Has kind `kind → kind(body)`.
   TypeAbs {
+    // TODO: 考虑是否必要
     param: String,
     kind: Kind,
     body: Box<Type>,
@@ -631,11 +632,13 @@ pub enum Expr {
   },
   /// System F — type abstraction: `Λα. e`. Produces `∀α. T(e)`.
   TypeLambda {
+    // TODO: 考虑是否必要 一般来说 let F = [A](...) => ... 只发生在函数定义泛型
     type_param: String,
     body: Box<Expr>,
   },
   /// System F — type application: `e [τ]`. Requires `e : ∀α. σ`.
   TypeApply {
+    // TODO: 考虑是否必要 一般来说 F[A](...) 只发生在函数
     expr: Box<Expr>,
     typ: Box<Type>,
   },
