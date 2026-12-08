@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
-use mihama::utils::{eval_code, get_checked_ast, parse_code, transofrm_code, unsafe_eval_code};
-use mihama_core::{
+use sena::utils::{eval_code, get_checked_ast, parse_code, transpile_code, unsafe_eval_code};
+use sena_core::{
     checker::Checker,
     env::{new_checker_env, new_evaluator_env},
     evaluator::{
@@ -71,7 +71,7 @@ pub fn run_code(code: String, mode: String, view_type_info: bool) -> Result<Stri
             }),
             Err(err) => return Err(err),
         },
-        "TRANS_JS" => return transofrm_code(&code),
+        "TRANS_JS" => return transpile_code(&code),
         _ => match unsafe_eval_code(&code, &mut evaluator) {
             Ok(value) => {
                 result.push_str(&if view_type_info {

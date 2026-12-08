@@ -1,11 +1,13 @@
 use crate::utils::{
-    eval_code, get_checked_ast, parse_code, transofrm_code, unsafe_eval_code, RunningMode,
+    eval_code, get_checked_ast, parse_code, transpile_code, type_of_code, unsafe_eval_code,
+    RunningMode,
 };
-use mihama_core::checker::Checker;
-use mihama_core::env::{new_checker_env, new_evaluator_env};
-use mihama_core::evaluator::object::{PrettyPrint, TypeInfo};
-use mihama_core::evaluator::Evaluator;
-use mihama_core::lexer::Lexer;
+use sena_types::Interpreter;
+use sena_core::checker::Checker;
+use sena_core::env::{new_checker_env, new_evaluator_env};
+use sena_core::evaluator::object::{PrettyPrint, TypeInfo};
+use sena_core::evaluator::Evaluator;
+use sena_core::lexer::Lexer;
 use std::fs;
 use std::path::PathBuf;
 
@@ -15,6 +17,7 @@ pub fn parse_mode(mode: &str) -> RunningMode {
         "parser" | "p" => RunningMode::Parser,
         "checker" | "c" => RunningMode::Checker,
         "evaluator" | "e" => RunningMode::Evaluator,
+        "type" | "t" => RunningMode::Type,
         "unsafe" | "u" => RunningMode::UnsafeEvaluator,
         _ => {
             eprintln!("Warning: Unknown mode '{}', defaulting to evaluator", mode);
@@ -39,7 +42,7 @@ pub fn run_file(file: PathBuf, mode: RunningMode, show_types: bool, verbose: boo
 
     let mut checker = Checker::new(new_checker_env());
     let mut evaluator = Evaluator::new(new_evaluator_env());
-
+    let mut inter = Interpreter::new();
     match mode {
         RunningMode::Lexer => {
             for token in Lexer::new(&code) {
@@ -93,6 +96,13 @@ pub fn run_file(file: PathBuf, mode: RunningMode, show_types: bool, verbose: boo
                 std::process::exit(1);
             }
         },
+        RunningMode::Type => match type_of_code(&code, &mut inter) {
+            Ok(typ) => println!("{}", typ),
+            Err(err) => {
+                eprintln!("Type error: {}", err);
+                std::process::exit(1);
+            }
+        },
         RunningMode::UnsafeEvaluator => match unsafe_eval_code(&code, &mut evaluator) {
             Ok(value) => {
                 if show_types {
@@ -124,7 +134,7 @@ pub fn transpile_file(input: PathBuf, output: PathBuf, target: &str, verbose: bo
     }
 
     let transpiled = match target {
-        "javascript" | "js" => match transofrm_code(&code) {
+        "javascript" | "js" => match transpile_code(&code) {
             Ok(result) => result,
             Err(err) => {
                 eprintln!("Transpilation error: {}", err);

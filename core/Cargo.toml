@@ -1,10 +1,10 @@
 [package]
-edition = "2021"
-name = "mihama-core"
-version = "0.0.1"
-authors = ["Arimura Sena <me@hotaru.icu>"]
-description = "A Modern Functional and Dependent Type Programming Language Base on Rust"
+name = "sena-core"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+keywords.workspace = true
+edition.workspace = true
 readme = "README.md"
-keywords = ["functional", "dependent-type", "language", "type-theory", "parser"]
-license = "GPL-3.0-or-later"
-repository = "https://github.com/BIYUEHU/mihama"

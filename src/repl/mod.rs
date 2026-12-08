@@ -1,20 +1,21 @@
 use crate::utils::{
-    eval_code2, get_checked_ast, parse_code, transofrm_code, unsafe_eval_code, RunningMode,
+    eval_code, get_checked_ast, parse_code, transpile_code, type_of_code, unsafe_eval_code,
+    RunningMode,
 };
-use mihama_core::checker::Checker;
-use mihama_core::env::{new_checker_env, new_evaluator_env};
-use mihama_core::evaluator::object::{PrettyPrint, TypeInfo};
-use mihama_core::evaluator::Evaluator;
-use mihama_core::lexer::Lexer;
+use sena_core::checker::Checker;
+use sena_core::env::{new_checker_env, new_evaluator_env};
+use sena_core::evaluator::object::{PrettyPrint, TypeInfo};
+use sena_core::evaluator::Evaluator;
+use sena_core::lexer::Lexer;
 use std::fs;
 use std::io::{self, Write};
-use ttt::Interpreter;
+use sena_types::Interpreter;
 
 const PROMPT: &str = "> ";
 
 pub fn run_repl(initial_mode: RunningMode, verbose: bool) {
     println!(
-        "Welcome to Mihama Programming Language v{}",
+        "Welcome to Sena Programming Language v{}",
         env!("CARGO_PKG_VERSION")
     );
     println!("Type :help for available commands");
@@ -113,7 +114,7 @@ fn handle_repl_command(
         ":exit" | ":quit" | ":q" => ReplAction::Exit,
         ":mode" | ":m" => {
             if parts.len() < 2 {
-                return ReplAction::Error("Usage: :mode <l|p|c|e|u>".into());
+                return ReplAction::Error("Usage: :mode <l|p|c|e|t|u>".into());
             }
             match parts[1] {
                 "l" => {
@@ -132,11 +133,15 @@ fn handle_repl_command(
                     *mode = RunningMode::Evaluator;
                     println!("Switched to evaluator mode");
                 }
+                "t" => {
+                    *mode = RunningMode::Type;
+                    println!("Switched to type mode");
+                }
                 "u" => {
                     *mode = RunningMode::UnsafeEvaluator;
                     println!("Switched to unsafe evaluator mode");
                 }
-                _ => return ReplAction::Error("Invalid mode, choose one of l, p, c, e, u".into()),
+                _ => return ReplAction::Error("Invalid mode, choose one of l, p, c, e, t, u".into()),
             }
             ReplAction::Continue
         }
@@ -157,6 +162,7 @@ fn handle_repl_command(
             let new_env = new_evaluator_env();
             *evaluator = Evaluator::new(new_env);
             *checker = Checker::new(new_checker_env());
+            *inter = Interpreter::new();
             if verbose {
                 println!("Environments cleared");
             }
@@ -168,7 +174,7 @@ fn handle_repl_command(
             }
             let (src, dst) = (parts[1], parts[2]);
             match fs::read_to_string(src) {
-                Ok(text) => match transofrm_code(&text) {
+                Ok(text) => match transpile_code(&text) {
                     Ok(out) => match fs::write(dst, out) {
                         Ok(_) => println!("Transpiled code written to {}", dst),
                         Err(e) => eprintln!("Error writing file: {}", e),
@@ -187,7 +193,7 @@ fn print_help() {
     println!("Available commands:");
     println!(":help, :h          - Show this help");
     println!(":exit, :quit, :q   - Exit the REPL");
-    println!(":mode, :m <mode>   - Switch REPL mode (l|p|c|e|u)");
+    println!(":mode, :m <mode>   - Switch REPL mode (l|p|c|e|t|u)");
     println!(":read, :r <file>   - Read and execute file");
     println!(":clear, :c         - Reset environments");
     println!(":trans, :t <src> <dst> - Transpile source to destination");
@@ -230,20 +236,18 @@ fn execute_code(
             }
             Err(err) => eprintln!("Checker error: {}", err),
         },
-        // RunningMode::Evaluator => match eval_code(code, checker, evaluator) {
-        //     Ok(val) => {
-        //         if show_types {
-        //             println!("{} : {}", val.pretty_print(), val.type_info());
-        //         } else {
-        //             println!("{}", val.to_string());
-        //         }
-        //     }
-        //     Err(err) => eprintln!("{}", err),
-        // },
-        RunningMode::Evaluator => match eval_code2(code, inter) {
-            Ok(typ) => {
-                println!("{}", typ)
+        RunningMode::Evaluator => match eval_code(code, checker, evaluator) {
+            Ok(val) => {
+                if show_types {
+                    println!("{} : {}", val.pretty_print(), val.type_info());
+                } else {
+                    println!("{}", val.to_string());
+                }
             }
+            Err(err) => eprintln!("{}", err),
+        },
+        RunningMode::Type => match type_of_code(code, inter) {
+            Ok(typ) => println!("{}", typ),
             Err(err) => eprintln!("Type error: {}", err),
         },
         RunningMode::UnsafeEvaluator => match unsafe_eval_code(code, evaluator) {

@@ -1,0 +1,9 @@
+[package]
+name = "sena-types"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+keywords.workspace = true
+edition = "2024"

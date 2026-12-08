@@ -1,13 +1,13 @@
 use clap::{Parser, Subcommand};
-use mihama::utils::RunningMode;
+use sena::utils::RunningMode;
 use std::path::PathBuf;
 
-use mihama::cli::*;
-use mihama::repl::*;
+use sena::cli::*;
+use sena::repl::*;
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
-#[command(name = "mihama")]
+#[command(name = "sena")]
 #[command(about = "A modern functional programming language with dependent types")]
 struct Cli {
     #[command(subcommand)]

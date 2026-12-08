@@ -1,13 +1,25 @@
-[package]
-edition = "2021"
-name = "mihama"
+[workspace]
+members = [".", "playground", "core", "sena-types"]
+
+[workspace.package]
 version = "0.0.1"
 authors = ["Arimura Sena <me@hotaru.icu>"]
-description = "A Modern Functional and Dependent Type Programming Language Base on Rust"
-readme = "README.md"
-keywords = ["functional", "dependent-type", "language", "type-theory", "parser"]
 license = "GPL-3.0-or-later"
-repository = "https://github.com/BIYUEHU/mihama"
+repository = "https://github.com/BIYUEHU/sena-lang"
+description = "A Modern Functional and Dependent Type Programming Language Base on Rust"
+keywords = ["functional", "dependent-type", "language", "type-theory", "parser"]
+edition = "2021"
+
+[package]
+name = "sena"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+keywords.workspace = true
+edition.workspace = true
+readme = "README.md"
 
 [profile.release]
 opt-level = 's'
@@ -15,10 +27,6 @@ lto = true
 debug = false
 
 [dependencies]
-mihama-core = { path = "core" }
+sena-core = { path = "core" }
 clap = { version = "4.5.40", features = ["derive"] }
-ttt = { path = "ttt" }
-
-
-[workspace]
-members = [".", "playground", "core", "ttt"]
+sena-types = { path = "sena-types" }

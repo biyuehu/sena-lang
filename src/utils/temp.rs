@@ -1,10 +1,10 @@
-use mihama_core::parser::ast::{
+use sena_core::parser::ast::{
     Expr as OldExpr, Literal as OldLiteral, Stmt, TypeExpr, TypeVariant, TypeVariantFields,
     UnsafeProgram,
 };
-use ttt::{self, Kind, Type};
+use sena_types::{self, Kind, Type};
 
-// ── TypeExpr → ttt::Type ──────────────────────────────────────────────────────
+// ── TypeExpr → sena_types::Type ──────────────────────────────────────────────────────
 // 按你实际的 TypeExpr 结构填充，这里按常见形式猜
 
 fn convert_type(te: TypeExpr) -> Type {
@@ -24,7 +24,7 @@ fn convert_type(te: TypeExpr) -> Type {
         TypeExpr::Forall(binders, body) => binders
             .into_iter()
             .rfold(convert_type(*body), |acc, (name, kind)| {
-                Type::Forall(name, ast_kind_to_ttt(kind), Box::new(acc))
+                Type::Forall(name, ast_kind_to_sena_types(kind), Box::new(acc))
             }),
 
         // Lambda((param, param_kind), body) → TyAbs
@@ -34,21 +34,21 @@ fn convert_type(te: TypeExpr) -> Type {
             body: Box::new(convert_type(*body)),
         },
 
-        // 字面量类型：F(1) 里的 1，ttt::Type 暂无对应，后续加 Type::Lit 再填
-        TypeExpr::Literal(_) => todo!("TypeExpr::Literal has no ttt::Type representation yet"),
+        // 字面量类型：F(1) 里的 1，sena_types::Type 暂无对应，后续加 Type::Lit 再填
+        TypeExpr::Literal(_) => todo!("TypeExpr::Literal has no sena_types::Type representation yet"),
 
-        // Kind 当 TypeExpr 用，只在签名位置出现，不进 ttt::Type
+        // Kind 当 TypeExpr 用，只在签名位置出现，不进 sena_types::Type
         TypeExpr::Kind(_) => {
             panic!("TypeExpr::Kind should not appear in value-level type position")
         }
     }
 }
 
-use mihama_core::parser::ast::Kind as AstKind;
-fn ast_kind_to_ttt(k: AstKind) -> Kind {
+use sena_core::parser::ast::Kind as AstKind;
+fn ast_kind_to_sena_types(k: AstKind) -> Kind {
     match k {
         AstKind::Star => Kind::Star,
-        AstKind::Arrow(p, r) => Kind::arrow(ast_kind_to_ttt(*p), ast_kind_to_ttt(*r)),
+        AstKind::Arrow(p, r) => Kind::arrow(ast_kind_to_sena_types(*p), ast_kind_to_sena_types(*r)),
     }
 }
 
@@ -56,7 +56,7 @@ fn convert_kind(te: TypeExpr) -> Kind {
     match te {
         TypeExpr::Con(n) if n == "Type" => Kind::Star,
         TypeExpr::Arrow(p, r) => Kind::arrow(convert_kind(*p), convert_kind(*r)),
-        TypeExpr::Kind(k) => ast_kind_to_ttt(k),
+        TypeExpr::Kind(k) => ast_kind_to_sena_types(k),
         _ => Kind::Star,
     }
 }
@@ -66,37 +66,37 @@ fn convert_type_opt(te: Option<TypeExpr>) -> Option<Type> {
 
 // ── Literal ───────────────────────────────────────────────────────────────────
 
-fn convert_literal(lit: OldLiteral) -> ttt::Literal {
+fn convert_literal(lit: OldLiteral) -> sena_types::Literal {
     match lit {
-        OldLiteral::String(s) => ttt::Literal::String(s),
-        OldLiteral::Char(c) => ttt::Literal::Char(c),
-        OldLiteral::Int(i) => ttt::Literal::Int(i),
-        OldLiteral::Float(f) => ttt::Literal::Float(f),
-        OldLiteral::Bool(b) => ttt::Literal::Bool(b),
-        OldLiteral::Unit => ttt::Literal::Unit,
-        OldLiteral::Array(_) => panic!("Array literal has no ttt representation"),
+        OldLiteral::String(s) => sena_types::Literal::String(s),
+        OldLiteral::Char(c) => sena_types::Literal::Char(c),
+        OldLiteral::Int(i) => sena_types::Literal::Int(i),
+        OldLiteral::Float(f) => sena_types::Literal::Float(f),
+        OldLiteral::Bool(b) => sena_types::Literal::Bool(b),
+        OldLiteral::Unit => sena_types::Literal::Unit,
+        OldLiteral::Array(_) => panic!("Array literal has no sena_types representation"),
     }
 }
 
 // ── Expr ──────────────────────────────────────────────────────────────────────
 
-fn convert_expr(expr: OldExpr) -> ttt::Expr {
+fn convert_expr(expr: OldExpr) -> sena_types::Expr {
     match expr {
-        OldExpr::Literal(lit) => ttt::Expr::Literal(convert_literal(lit)),
+        OldExpr::Literal(lit) => sena_types::Expr::Literal(convert_literal(lit)),
 
-        OldExpr::Ident(name) => ttt::Expr::Ident(name),
+        OldExpr::Ident(name) => sena_types::Expr::Ident(name),
 
         // Prefix/Infix → Call (operator desugaring)
-        OldExpr::Prefix(op, operand) => ttt::Expr::Call {
-            callee: Box::new(ttt::Expr::Ident(op.to_string())),
+        OldExpr::Prefix(op, operand) => sena_types::Expr::Call {
+            callee: Box::new(sena_types::Expr::Ident(op.to_string())),
             params: vec![convert_expr(*operand)],
         },
-        OldExpr::Infix(op, lhs, rhs) => ttt::Expr::Call {
-            callee: Box::new(ttt::Expr::Ident(op.to_string())),
+        OldExpr::Infix(op, lhs, rhs) => sena_types::Expr::Call {
+            callee: Box::new(sena_types::Expr::Ident(op.to_string())),
             params: vec![convert_expr(*lhs), convert_expr(*rhs)],
         },
 
-        OldExpr::Call { callee, params } => ttt::Expr::Call {
+        OldExpr::Call { callee, params } => sena_types::Expr::Call {
             callee: Box::new(convert_expr(*callee)),
             params: params.into_iter().map(convert_expr).collect(),
         },
@@ -105,7 +105,7 @@ fn convert_expr(expr: OldExpr) -> ttt::Expr {
             params,
             body,
             return_type,
-        } => ttt::Expr::Lambda {
+        } => sena_types::Expr::Lambda {
             params: params
                 .into_iter()
                 .map(|(name, ann)| (name, convert_type_opt(ann)))
@@ -118,7 +118,7 @@ fn convert_expr(expr: OldExpr) -> ttt::Expr {
             condition,
             then_branch,
             else_branch,
-        } => ttt::Expr::If {
+        } => sena_types::Expr::If {
             condition: Box::new(convert_expr(*condition)),
             then_branch: Box::new(convert_expr(*then_branch)),
             else_branch: Box::new(convert_expr(*else_branch)),
@@ -129,7 +129,7 @@ fn convert_expr(expr: OldExpr) -> ttt::Expr {
             type_annotation,
             value,
             body,
-        } => ttt::Expr::Let {
+        } => sena_types::Expr::Let {
             name,
             ann: convert_type_opt(type_annotation),
             value: Box::new(convert_expr(*value)),
@@ -139,20 +139,20 @@ fn convert_expr(expr: OldExpr) -> ttt::Expr {
         // Block: 把 Vec<Stmt> 脱糖成嵌套 Let，末尾必须是 Expr stmt
         OldExpr::Block(stmts) => desugar_block(stmts),
 
-        OldExpr::Match { .. } => todo!("Match has no ttt::Expr representation yet"),
+        OldExpr::Match { .. } => todo!("Match has no sena_types::Expr representation yet"),
 
-        OldExpr::Internal(s) => ttt::Expr::Ident(format!("__internal_{}", s)),
+        OldExpr::Internal(s) => sena_types::Expr::Ident(format!("__internal_{}", s)),
     }
 }
 
 /// Block [Let a = 1, Let b = 2, Expr(body)]  →  Let { a, Let { b, body } }
-fn desugar_block(stmts: Vec<Stmt>) -> ttt::Expr {
+fn desugar_block(stmts: Vec<Stmt>) -> sena_types::Expr {
     // 收集，末尾必须是 Stmt::Expr 作为整个块的值
     let mut iter = stmts.into_iter().peekable();
     desugar_block_inner(&mut iter)
 }
 
-fn desugar_block_inner(iter: &mut std::iter::Peekable<impl Iterator<Item = Stmt>>) -> ttt::Expr {
+fn desugar_block_inner(iter: &mut std::iter::Peekable<impl Iterator<Item = Stmt>>) -> sena_types::Expr {
     match iter.next() {
         None => panic!("Empty block"),
         Some(Stmt::Expr(e)) => {
@@ -163,7 +163,7 @@ fn desugar_block_inner(iter: &mut std::iter::Peekable<impl Iterator<Item = Stmt>
             name,
             type_annotation,
             value,
-        }) => ttt::Expr::Let {
+        }) => sena_types::Expr::Let {
             name,
             ann: convert_type_opt(type_annotation),
             value: Box::new(convert_expr(*value)),
@@ -189,15 +189,15 @@ fn convert_variant(v: TypeVariant) -> (String, Vec<Type>) {
     (v.name, fields)
 }
 
-// ── Stmt → Option<ttt::Statement> ────────────────────────────────────────────
+// ── Stmt → Option<sena_types::Statement> ────────────────────────────────────────────
 
-fn convert_stmt(stmt: Stmt) -> Option<ttt::Statement> {
+fn convert_stmt(stmt: Stmt) -> Option<sena_types::Statement> {
     match stmt {
         Stmt::Let {
             name,
             type_annotation,
             value,
-        } => Some(ttt::Statement::Let {
+        } => Some(sena_types::Statement::Let {
             name,
             ann: convert_type_opt(type_annotation),
             value: convert_expr(*value),
@@ -211,14 +211,14 @@ fn convert_stmt(stmt: Stmt) -> Option<ttt::Statement> {
         } => {
             // params: Vec<String> → Vec<(String, Kind)>，全部默认 Kind::Star
             // 如果 kind_annotation 是 Kind -> Kind 形式可以进一步解析，暂时忽略
-            let ttt_params: Vec<(String, Kind)> =
+            let sena_types_params: Vec<(String, Kind)> =
                 params.into_iter().map(|p| (p, Kind::Star)).collect();
 
             let constructors = variants.into_iter().map(convert_variant).collect();
 
-            Some(ttt::Statement::Type {
+            Some(sena_types::Statement::Type {
                 name,
-                params: ttt_params,
+                params: sena_types_params,
                 ann: None, // type alias 路径由调用方处理或后续 pass 补
                 constructors,
             })
@@ -230,11 +230,11 @@ fn convert_stmt(stmt: Stmt) -> Option<ttt::Statement> {
         Stmt::Export { body, .. } => convert_stmt(*body),
 
         // 裸表达式语句在顶层没有对应物，忽略
-        Stmt::Expr(expr) => Some(ttt::Statement::Expr(convert_expr(expr))),
+        Stmt::Expr(expr) => Some(sena_types::Statement::Expr(convert_expr(expr))),
         Stmt::LetIntrinsic {
             name,
             type_annotation,
-        } => Some(ttt::Statement::LetIntrinsic {
+        } => Some(sena_types::Statement::LetIntrinsic {
             name,
             ann: convert_type(type_annotation),
         }),
@@ -243,6 +243,6 @@ fn convert_stmt(stmt: Stmt) -> Option<ttt::Statement> {
 
 // ── 入口 ──────────────────────────────────────────────────────────────────────
 
-pub fn convert_program(program: UnsafeProgram) -> Vec<ttt::Statement> {
+pub fn convert_program(program: UnsafeProgram) -> Vec<sena_types::Statement> {
     program.into_iter().filter_map(convert_stmt).collect()
 }
