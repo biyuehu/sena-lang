@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::utils::constant::MIHAMA_LANGUAGE_EXTENSION;
+use crate::utils::constant::SENA_LANGUAGE_EXTENSION;
 
 pub mod error;
 
@@ -226,7 +226,7 @@ impl Preprocessor {
         // let source = fs::read_to_string(&resolved_path)
         //     .map_err(|_| PreprocessError::FileNotFound(file_path.to_string()))?;
 
-        let suffix = format!(".{}", MIHAMA_LANGUAGE_EXTENSION);
+        let suffix = format!(".{}", SENA_LANGUAGE_EXTENSION);
         let source = fs::read_to_string(if file_path.ends_with(suffix.as_str()) {
             file_path.to_string()
         } else {

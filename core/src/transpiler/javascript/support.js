@@ -1,9 +1,9 @@
-class MihamaError extends Error { }
+class SenaError extends Error { }
 
-  const mihamaCurry = (f) => {
+  const senaCurry = (f) => {
   const curried = (expectedLength, args) => ((...rest) => {
     if (rest.length === 0 || expectedLength === 0) {
-      throw new MihamaError(`Arguments cannot be empty for function ${f.name}`);
+      throw new SenaError(`Arguments cannot be empty for function ${f.name}`);
     }
 
     if (rest.length === expectedLength) {
@@ -11,7 +11,7 @@ class MihamaError extends Error { }
     }
 
     if (rest.length > expectedLength) {
-      throw new MihamaError(`Too many arguments for function ${f.name}`);
+      throw new SenaError(`Too many arguments for function ${f.name}`);
     }
 
     return curried(expectedLength - rest.length, [...args, ...rest])
@@ -20,10 +20,10 @@ class MihamaError extends Error { }
   return curried(f.length, []);
 }
 
-const createMihamaType = (tag) => ({ type_tag: tag })
-const createMihamaValue = (tag, value) => ({ value_tag: tag, value })
+const createSenaType = (tag) => ({ type_tag: tag })
+const createSenaValue = (tag, value) => ({ value_tag: tag, value })
 
-const [MihamaKind, MihamaString, MihamaInt, MihamaBool, MihamaChar] = ["Kind", "String", "Int", "Bool", "Char"].map(createMihamaType)
+const [SenaKind, SenaString, SenaInt, SenaBool, SenaChar] = ["Kind", "String", "Int", "Bool", "Char"].map(createSenaType)
 
 const print = console.log
 const get_timestamp = () => new Date().getTime() / 1000

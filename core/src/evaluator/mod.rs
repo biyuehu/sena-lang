@@ -3,7 +3,7 @@ use crate::checker::object::TypeObject;
 use crate::env::{new_evaluator_env, Env, EvaluatorEnv};
 use crate::lexer::token::Token;
 use crate::parser::ast::{Kind, Literal, Pattern, UnsafeProgram};
-use crate::utils::constant::MIHAMA_LANGUAGE_EXTENSION;
+use crate::utils::constant::SENA_LANGUAGE_EXTENSION;
 use crate::utils::{is_uppercase_first_letter, to_checked_expr, to_checked_stmt};
 use error::EvalError;
 use object::{Object, PrettyPrint};
@@ -272,7 +272,7 @@ impl Evaluator {
     }
 
     fn eval_import_all(&self, source: &str) -> Result<Object, EvalError> {
-        let suffix = format!(".{}", MIHAMA_LANGUAGE_EXTENSION);
+        let suffix = format!(".{}", SENA_LANGUAGE_EXTENSION);
         let contents = fs::read_to_string(if source.ends_with(suffix.as_str()) {
             source.to_string()
         } else {

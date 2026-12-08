@@ -1,5 +1,5 @@
 {
-  "scopeName": "source.mihama",
+  "scopeName": "source.sena",
   "fileTypes": [
     "mh"
   ],
@@ -60,16 +60,16 @@
     "comments": {
       "patterns": [
         {
-          "name": "comment.line.double-slash.ma",
+          "name": "comment.line.double-slash.sena",
           "match": "//.*$"
         },
         {
-          "name": "comment.block.ma",
+          "name": "comment.block.sena",
           "begin": "/\\*",
           "end": "\\*/"
         },
         {
-          "name": "comment.doc.ma",
+          "name": "comment.doc.sena",
           "begin": "///",
           "end": "$"
         }
@@ -78,20 +78,20 @@
     "directives": {
       "patterns": [
         {
-          "name": "meta.directive.import.ma",
+          "name": "meta.directive.import.sena",
           "match": "@import\\s+\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"",
           "captures": {
             "0": {
-              "name": "keyword.directive.import.ma"
+              "name": "keyword.directive.import.sena"
             }
           }
         },
         {
-          "name": "meta.directive.import_noquote.ma",
+          "name": "meta.directive.import_noquote.sena",
           "match": "@import\\s+[^\\s]+",
           "captures": {
             "0": {
-              "name": "keyword.directive.import.ma"
+              "name": "keyword.directive.import.sena"
             }
           }
         }
@@ -100,26 +100,26 @@
     "preprocessor": {
       "patterns": [
         {
-          "name": "meta.preprocessor.define.ma",
+          "name": "meta.preprocessor.define.sena",
           "match": "@define\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+([^\\n]+)",
           "captures": {
             "1": {
-              "name": "variable.other.preprocessor.name.ma"
+              "name": "variable.other.preprocessor.name.sena"
             },
             "2": {
-              "name": "constant.numeric.preprocessor.value.ma"
+              "name": "constant.numeric.preprocessor.value.sena"
             }
           }
         },
         {
-          "name": "meta.preprocessor.macro.ma",
+          "name": "meta.preprocessor.macro.sena",
           "begin": "@macro\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*\\(([^)]*)\\))?\\s*=>",
           "beginCaptures": {
             "1": {
-              "name": "entity.name.function.macro.ma"
+              "name": "entity.name.function.macro.sena"
             },
             "2": {
-              "name": "variable.parameter.macro.ma"
+              "name": "variable.parameter.macro.sena"
             }
           },
           "end": "(?=$)",
@@ -133,14 +133,14 @@
           ]
         },
         {
-          "name": "meta.preprocessor.conditional.ma",
+          "name": "meta.preprocessor.conditional.sena",
           "begin": "(?x)@(?:(ifdef|ifndef))\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "beginCaptures": {
             "1": {
-              "name": "keyword.control.preprocessor.ma"
+              "name": "keyword.control.preprocessor.sena"
             },
             "2": {
-              "name": "variable.other.preprocessor.name.ma"
+              "name": "variable.other.preprocessor.name.sena"
             }
           },
           "end": "(?x)@endif",
@@ -173,23 +173,23 @@
     "strings": {
       "patterns": [
         {
-          "name": "string.quoted.double.ma",
+          "name": "string.quoted.double.sena",
           "begin": "\"",
           "end": "\"",
           "patterns": [
             {
-              "name": "constant.character.escape.ma",
+              "name": "constant.character.escape.sena",
               "match": "\\\\."
             }
           ]
         },
         {
-          "name": "string.quoted.single.ma",
+          "name": "string.quoted.single.sena",
           "begin": "'",
           "end": "'",
           "patterns": [
             {
-              "name": "constant.character.escape.ma",
+              "name": "constant.character.escape.sena",
               "match": "\\\\."
             }
           ]
@@ -199,11 +199,11 @@
     "numbers": {
       "patterns": [
         {
-          "name": "constant.numeric.float.ma",
+          "name": "constant.numeric.float.sena",
           "match": "\\b\\d+\\.\\d+\\b"
         },
         {
-          "name": "constant.numeric.integer.ma",
+          "name": "constant.numeric.integer.sena",
           "match": "\\b\\d+\\b"
         }
       ]
@@ -211,7 +211,7 @@
     "keywords": {
       "patterns": [
         {
-          "name": "keyword.control.ma",
+          "name": "keyword.control.sena",
           "match": "\\b(import|as|type|export|abstract|let|match|if|then|else|in|struct|class|trait|impl|priv|true|false|null)\\b"
         }
       ]
@@ -219,47 +219,47 @@
     "operators": {
       "patterns": [
         {
-          "name": "keyword.operator.lambda.ma",
+          "name": "keyword.operator.lambda.sena",
           "match": "=>|->"
         },
         {
-          "name": "keyword.operator.math.ma",
+          "name": "keyword.operator.math.sena",
           "match": "\\+\\+|\\+|-|\\*|\\/|%|\\^"
         },
         {
-          "name": "keyword.operator.comparison.ma",
+          "name": "keyword.operator.comparison.sena",
           "match": "==|!=|>=|<=|>|<"
         },
         {
-          "name": "keyword.operator.logical.ma",
+          "name": "keyword.operator.logical.sena",
           "match": "&&|\\|\\|"
         },
         {
-          "name": "keyword.operator.assignment.ma",
+          "name": "keyword.operator.assignment.sena",
           "match": "="
         },
         {
-          "name": "keyword.operator.path.ma",
+          "name": "keyword.operator.path.sena",
           "match": "::"
         },
         {
-          "name": "punctuation.access.ma",
+          "name": "punctuation.access.sena",
           "match": "\\."
         },
         {
-          "name": "punctuation.separator.colon.ma",
+          "name": "punctuation.separator.colon.sena",
           "match": ":"
         },
         {
-          "name": "punctuation.separator.pipe.ma",
+          "name": "punctuation.separator.pipe.sena",
           "match": "\\|"
         },
         {
-          "name": "punctuation.separator.comma.ma",
+          "name": "punctuation.separator.comma.sena",
           "match": ","
         },
         {
-          "name": "punctuation.brackets.ma",
+          "name": "punctuation.brackets.sena",
           "match": "[\\(\\)\\{\\}\\[\\]]"
         }
       ]
@@ -267,11 +267,11 @@
     "infix_operator": {
       "patterns": [
         {
-          "name": "entity.name.infix.operator.ma",
+          "name": "entity.name.infix.operator.sena",
           "match": "#[^#]+#"
         },
         {
-          "name": "meta.infix.operation.call.ma",
+          "name": "meta.infix.operation.call.sena",
           "match": "#[^#]+#\\s*(?=\\()"
         }
       ]
@@ -279,28 +279,28 @@
     "generics": {
       "patterns": [
         {
-          "name": "meta.generic.ma",
+          "name": "meta.generic.sena",
           "begin": "\\[",
           "end": "\\]",
           "patterns": [
             {
-              "name": "variable.parameter.generic.ma",
+              "name": "variable.parameter.generic.sena",
               "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
             },
             {
-              "name": "keyword.operator.generic.bound.ma",
+              "name": "keyword.operator.generic.bound.sena",
               "match": ":"
             },
             {
-              "name": "keyword.control.impl.ma",
+              "name": "keyword.control.impl.sena",
               "match": "\\bimpl\\b"
             },
             {
-              "name": "punctuation.separator.generic.ma",
+              "name": "punctuation.separator.generic.sena",
               "match": ","
             },
             {
-              "name": "storage.type.arrow.ma",
+              "name": "storage.type.arrow.sena",
               "match": "->"
             }
           ]
@@ -310,11 +310,11 @@
     "import_export": {
       "patterns": [
         {
-          "name": "meta.import.ma",
+          "name": "meta.import.sena",
           "match": "@import\\s+\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"",
           "captures": {
             "0": {
-              "name": "keyword.control.import.ma"
+              "name": "keyword.control.import.sena"
             }
           }
         }
@@ -323,38 +323,38 @@
     "type_declaration": {
       "patterns": [
         {
-          "name": "meta.type.declaration.ma",
+          "name": "meta.type.declaration.sena",
           "begin": "(?x)\\btype\\s+([A-Z][A-Za-z0-9_]*)\\s*(?:(:\\s*[A-Za-z0-9_ \\->]+)\\s*)?(\\[.*?\\])?\\s*=\\s*",
           "beginCaptures": {
             "1": {
-              "name": "entity.name.type.definition.ma"
+              "name": "entity.name.type.definition.sena"
             },
             "2": {
-              "name": "storage.type.annotation.ma"
+              "name": "storage.type.annotation.sena"
             },
             "3": {
-              "name": "meta.generic.declaration.ma"
+              "name": "meta.generic.declaration.sena"
             }
           },
           "end": "(?=^\\s*(?:type|struct|class|let|trait|impl|$))",
           "patterns": [
             {
-              "name": "meta.type.variants_block.ma",
+              "name": "meta.type.variants_block.sena",
               "begin": "(?m)(?<=\\=)\\s*",
               "end": "(?=^\\s*(?:type|struct|class|let|trait|impl|$))",
               "patterns": [
                 {
-                  "name": "meta.type.variant.ma",
+                  "name": "meta.type.variant.sena",
                   "match": "(?m)^[ \\t]*\\|?\\s*([A-Z][A-Za-z0-9_]*)\\s*(?:\\(([^)]*)\\))?\\s*(?:\\:\\s*([^\\n]+))?",
                   "captures": {
                     "1": {
-                      "name": "entity.name.type.variant.ma"
+                      "name": "entity.name.type.variant.sena"
                     },
                     "2": {
-                      "name": "meta.type.variant.tuple.ma"
+                      "name": "meta.type.variant.tuple.sena"
                     },
                     "3": {
-                      "name": "meta.type.variant.gadt_signature.ma"
+                      "name": "meta.type.variant.gadt_signature.sena"
                     }
                   }
                 },
@@ -379,45 +379,45 @@
     "struct_class": {
       "patterns": [
         {
-          "name": "meta.struct.or.class.ma",
+          "name": "meta.struct.or.class.sena",
           "begin": "(?x)\\b(struct|class)\\s+([A-Z][A-Za-z0-9_]*)\\s*(?::\\s*[A-Za-z0-9_ \\->]+\\s*)?(\\[.*?\\])?\\s*(?:=\\s*|\\{)",
           "beginCaptures": {
             "1": {
-              "name": "keyword.declaration.ma"
+              "name": "keyword.declaration.sena"
             },
             "2": {
-              "name": "entity.name.type.definition.ma"
+              "name": "entity.name.type.definition.sena"
             },
             "3": {
-              "name": "meta.generic.declaration.ma"
+              "name": "meta.generic.declaration.sena"
             }
           },
           "end": "(?=^\\s*(?:type|struct|class|let|trait|impl|$))",
           "patterns": [
             {
-              "name": "meta.struct.field.ma",
+              "name": "meta.struct.field.sena",
               "match": "^[ \\t]*\\|?\\s*(priv\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*([^\\n,]+)",
               "captures": {
                 "1": {
-                  "name": "keyword.other.privacy.ma"
+                  "name": "keyword.other.privacy.sena"
                 },
                 "2": {
-                  "name": "variable.other.field.ma"
+                  "name": "variable.other.field.sena"
                 },
                 "3": {
-                  "name": "storage.type.field.ma"
+                  "name": "storage.type.field.sena"
                 }
               }
             },
             {
-              "name": "meta.struct.const.ma",
+              "name": "meta.struct.const.sena",
               "match": "^[ \\t]*\\|?\\s*([A-Z_][A-Z0-9_]*)\\s*=\\s*([^\\n]+)",
               "captures": {
                 "1": {
-                  "name": "constant.other.property.ma"
+                  "name": "constant.other.property.sena"
                 },
                 "2": {
-                  "name": "constant.other.value.ma"
+                  "name": "constant.other.value.sena"
                 }
               }
             },
@@ -437,14 +437,14 @@
     "let_declaration": {
       "patterns": [
         {
-          "name": "meta.let.declaration.ma",
+          "name": "meta.let.declaration.sena",
           "begin": "(?x)\\blet\\s+([a-z][a-zA-Z0-9_\\-\\#]*)\\b(?:\\s*:\\s*(\\[.*?\\])?\\s*[^=]+)?\\s*=\\s*",
           "beginCaptures": {
             "1": {
-              "name": "variable.other.definition.ma"
+              "name": "variable.other.definition.sena"
             },
             "2": {
-              "name": "meta.generic.declaration.ma"
+              "name": "meta.generic.declaration.sena"
             }
           },
           "end": "(?=^\\s*(?:type|struct|class|let|trait|impl|$))",
@@ -477,14 +477,14 @@
     "lambda_expression": {
       "patterns": [
         {
-          "name": "meta.lambda.ma",
+          "name": "meta.lambda.sena",
           "begin": "(?x)(\\([^()]*\\)|[a-zA-Z_][a-zA-Z0-9_]*)\\s*(?:=>|->)\\s*",
           "beginCaptures": {
             "1": {
-              "name": "variable.parameter.ma"
+              "name": "variable.parameter.sena"
             },
             "0": {
-              "name": "keyword.operator.lambda.ma"
+              "name": "keyword.operator.lambda.sena"
             }
           },
           "end": "(?=\\n|$)",
@@ -508,20 +508,20 @@
     "function_call": {
       "patterns": [
         {
-          "name": "meta.function.call.ma",
+          "name": "meta.function.call.sena",
           "match": "(?x)\\b(?!let\\b|if\\b|match\\b)([a-z][a-zA-Z0-9_]*)\\b\\s*(?:\\[.*?\\])?\\s*(?=\\()",
           "captures": {
             "1": {
-              "name": "entity.name.function.call.ma"
+              "name": "entity.name.function.call.sena"
             }
           }
         },
         {
-          "name": "meta.function.call.infix.ma",
+          "name": "meta.function.call.infix.sena",
           "match": "#[^#]+#\\s*(?=\\()",
           "captures": {
             "0": {
-              "name": "entity.name.function.call.ma"
+              "name": "entity.name.function.call.sena"
             }
           }
         }
@@ -530,24 +530,24 @@
     "pattern_matching": {
       "patterns": [
         {
-          "name": "meta.match.expression.ma",
+          "name": "meta.match.expression.sena",
           "begin": "\\bmatch\\b",
           "end": "(?=^\\s*(?:type|struct|class|let|trait|impl|$))",
           "patterns": [
             {
-              "name": "keyword.control.match.ma",
+              "name": "keyword.control.match.sena",
               "match": "\\bmatch\\b"
             },
             {
-              "name": "keyword.control.then.ma",
+              "name": "keyword.control.then.sena",
               "match": "\\bthen\\b"
             },
             {
-              "name": "meta.match.case.ma",
+              "name": "meta.match.case.sena",
               "match": "(?m)^[ \\t]*\\|\\s*([^=|:]+?)\\s*[:=]\\s*",
               "captures": {
                 "1": {
-                  "name": "variable.parameter.pattern.ma"
+                  "name": "variable.parameter.pattern.sena"
                 }
               }
             },
@@ -567,11 +567,11 @@
     "module_access": {
       "patterns": [
         {
-          "name": "meta.module.access.ma",
+          "name": "meta.module.access.sena",
           "match": "(?:[A-Za-z_][A-Za-z0-9_]*::)+[A-Za-z_][A-Za-z0-9_]*|\\b[A-Za-z_][A-Za-z0-9_]*\\s*\\.\\s*\\d+\\b",
           "captures": {
             "0": {
-              "name": "variable.other.module.access.ma"
+              "name": "variable.other.module.access.sena"
             }
           }
         }
@@ -580,11 +580,11 @@
     "identifiers": {
       "patterns": [
         {
-          "name": "entity.name.type.ma",
+          "name": "entity.name.type.sena",
           "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         },
         {
-          "name": "variable.other.ma",
+          "name": "variable.other.sena",
           "match": "\\b[a-z_][a-zA-Z0-9_\\-]*\\b"
         }
       ]

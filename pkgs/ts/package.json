@@ -1,5 +1,5 @@
 {
-  "name": "mihama",
+  "name": "sena",
   "description": "A Modern Functional and Dependent Type Programming Language Base on Rust",
   "version": "0.0.1",
   "keywords": [
@@ -14,14 +14,15 @@
     "LICENSE"
   ],
   "author": "Arimura Sena <me@hotaru.icu>",
+  "license": "GPL-3.0-or-later",
   "devDependencies": {},
   "dependencies": {},
   "bugs": {
-    "url": "https://github.com/biyuehu/mihama/issues"
+    "url": "https://github.com/BIYUEHU/sena-lang/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/biyuehu/mihama.git"
+    "url": "git+https://github.com/BIYUEHU/sena-lang.git"
   },
   "scripts": {}
 }

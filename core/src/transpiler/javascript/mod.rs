@@ -392,7 +392,7 @@ impl JavaScriptGenerator {
         };
 
         if cases.is_empty() {
-            return "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()"
+            return "(() => { throw new SenaError(\"Match pattern not exhaustive\") })()"
                 .to_string();
         }
 
@@ -407,7 +407,7 @@ impl JavaScriptGenerator {
 
         // 永远保留 exhaustive 检查（安全）
         parts.push(
-            "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()".to_string(),
+            "(() => { throw new SenaError(\"Match pattern not exhaustive\") })()".to_string(),
         );
 
         let body = parts.join(" :\n  ");
@@ -465,7 +465,7 @@ impl CodeGenerator for JavaScriptGenerator {
     fn generate_expression(&mut self, expr: &CheckedExpr) -> String {
         match expr {
             CheckedExpr::Ident { value, .. } => match value.as_str() {
-                "Type" | "String" | "Int" | "Bool" | "Char" => format!("Mihama{}", value),
+                "Type" | "String" | "Int" | "Bool" | "Char" => format!("Sena{}", value),
                 _ => self.sanitize_identifier(value),
             },
             CheckedExpr::Literal { value, .. } => self.generate_literal(value),
@@ -578,7 +578,7 @@ impl CodeGenerator for JavaScriptGenerator {
         };
 
         if cases.is_empty() {
-            return "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()"
+            return "(() => { throw new SenaError(\"Match pattern not exhaustive\") })()"
                 .to_string();
         }
 
@@ -594,7 +594,7 @@ impl CodeGenerator for JavaScriptGenerator {
 
         // 最后永远加上 exhaustive check（安全 + 语法正确）
         parts.push(
-            "(() => { throw new MihamaError(\"Match pattern not exhaustive\") })()".to_string(),
+            "(() => { throw new SenaError(\"Match pattern not exhaustive\") })()".to_string(),
         );
 
         // 用 “ :” 连接 → 形成合法的链式三元表达式
@@ -608,24 +608,24 @@ impl CodeGenerator for JavaScriptGenerator {
 
     fn curry_function(&self, params: &[String], body: &str) -> String {
         // let params: Vec<String> = (0..params_count).map(|i| format!("arg{}", i)).collect();
-        format!("mihamaCurry(({}) => {})", params.join(", "), body)
+        format!("senaCurry(({}) => {})", params.join(", "), body)
     }
 
     fn create_type_constructor(&self, name: &str, params: &[String]) -> String {
         if params.is_empty() {
-            format!("createMihamaType(\"{}\")", name)
+            format!("createSenaType(\"{}\")", name)
         } else {
             self.curry_function(
                 params,
-                &format!("createMihamaType(\"{}<{}>\")", name, params.join(",")),
+                &format!("createSenaType(\"{}<{}>\")", name, params.join(",")),
             )
         }
     }
 
     fn create_value_constructor(&self, tag: &str, value: Option<&str>) -> String {
         match value {
-            Some(val) => format!("createMihamaValue(\"{}\", {})", tag, val),
-            None => format!("createMihamaValue(\"{}\")", tag),
+            Some(val) => format!("createSenaValue(\"{}\", {})", tag, val),
+            None => format!("createSenaValue(\"{}\")", tag),
         }
     }
 }

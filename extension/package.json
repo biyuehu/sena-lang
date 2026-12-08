@@ -1,11 +1,11 @@
 {
-  "name": "mihama-language",
-  "displayName": "Mihama Language",
-  "description": "Supports for Mihama Language",
+  "name": "sena-language",
+  "displayName": "Sena Language",
+  "description": "Supports for Sena Language",
   "icon": "icons/icon.png",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "publisher": "Arimura Sena",
-  "repository": "https://github.com/biyuehu/misakura",
+  "repository": "https://github.com/BIYUEHU/sena-lang",
   "version": "0.1.0",
   "scripts": {
     "build": "pnpx vsce package"
@@ -19,11 +19,11 @@
   "contributes": {
     "languages": [
       {
-        "id": "mihama",
+        "id": "sena",
         "aliases": [
           "mh",
-          "Mihama",
-          "mihama"
+          "Sena",
+          "sena"
         ],
         "extensions": [
           ".mh"
@@ -37,9 +37,9 @@
     ],
     "grammars": [
       {
-        "language": "mihama",
-        "scopeName": "source.mihama",
-        "path": "./syntaxes/mihama.tmLanguage.json"
+        "language": "sena",
+        "scopeName": "source.sena",
+        "path": "./syntaxes/sena.tmLanguage.json"
       }
     ]
   }

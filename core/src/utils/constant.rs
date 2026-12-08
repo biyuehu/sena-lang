@@ -1,1 +1,1 @@
-pub const MIHAMA_LANGUAGE_EXTENSION: &str = "mh";
+pub const SENA_LANGUAGE_EXTENSION: &str = "mh";
