@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <link rel="stylesheet" href="/styles-77c189db58a315e6.css" integrity="sha384-8eFwxXlN58j4/l0RVXs7p/hYLrcJYWKfWtuZt2LP0C9e/lraFMX4ZuaNEpHmQmSV"/>
+  <link rel="icon" href="/favicon-7a447ed069013842.ico" integrity="sha384-z0sVImiEFdIct/oPEpyEJbgQIR0UdLy6yw+e2CWB55SY2OxfvOxhCGlrSkju/dFH"/>
+  
+<script type="module">
+import init, * as bindings from '/playground-68bf5a9ccfb48147.js';
+
+const wasm = await init({ module_or_path: '/playground-425b0dbfc5d01fc8_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+<link rel="modulepreload" href="/playground-68bf5a9ccfb48147.js" crossorigin="anonymous" integrity="sha384-soju5IhIMtBZp5an4516MBdiDhCmSkh5Rrurws/X3ea+YqZctaablftWV6U6xCBK"><link rel="preload" href="/playground-425b0dbfc5d01fc8_bg.wasm" crossorigin="anonymous" integrity="sha384-VGvxLa0e8+SrSGUHZt5Kse8T8tjr9zc713kjiHjKKgf5S/qtPItKLgv9urE9GfUX" as="fetch" type="application/wasm"></head>
+
+<body>
+  <script type="module">
+    import romiui from 'https://cdn.jsdelivr.net/npm/romiui@1.0.0/+esm'
+  </script>
+</body>
+
+</html>
