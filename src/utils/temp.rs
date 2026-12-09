@@ -88,15 +88,18 @@ fn convert_expr(expr: OldExpr) -> sena_types::Expr {
 
     // Prefix/Infix → Call (operator desugaring)
     OldExpr::Prefix(op, operand) => sena_types::Expr::Call {
+      type_args: vec![],
       callee: Box::new(sena_types::Expr::Ident(op.to_string())),
       params: vec![convert_expr(*operand)],
     },
     OldExpr::Infix(op, lhs, rhs) => sena_types::Expr::Call {
+      type_args: vec![],
       callee: Box::new(sena_types::Expr::Ident(op.to_string())),
       params: vec![convert_expr(*lhs), convert_expr(*rhs)],
     },
 
     OldExpr::Call { callee, params } => sena_types::Expr::Call {
+      type_args: vec![],
       callee: Box::new(convert_expr(*callee)),
       params: params.into_iter().map(convert_expr).collect(),
     },
@@ -106,6 +109,7 @@ fn convert_expr(expr: OldExpr) -> sena_types::Expr {
       body,
       return_type,
     } => sena_types::Expr::Lambda {
+      type_params: vec![],
       params: params
         .into_iter()
         .map(|(name, annotation)| (name, convert_type_opt(annotation)))

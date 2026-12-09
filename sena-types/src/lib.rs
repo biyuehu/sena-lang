@@ -617,30 +617,20 @@ pub enum Expr {
   Ident(String),
   Literal(Literal),
   Lambda {
+    type_params: Vec<String>,
     params: Vec<(String, Option<Type>)>,
     body: Box<Expr>,
     return_type: Option<Type>,
   },
   Call {
     callee: Box<Expr>,
+    type_args: Vec<Type>,
     params: Vec<Expr>,
   },
   /// Pattern matching: `case scrutinee of { pattern → body, … }`.
   Case {
     scrutinee: Box<Expr>,
     arms: Vec<(Pattern, Expr)>,
-  },
-  /// System F — type abstraction: `Λα. e`. Produces `∀α. T(e)`.
-  TypeLambda {
-    // TODO: 考虑是否必要 一般来说 let F = [A](...) => ... 只发生在函数定义泛型
-    type_param: String,
-    body: Box<Expr>,
-  },
-  /// System F — type application: `e [τ]`. Requires `e : ∀α. σ`.
-  TypeApply {
-    // TODO: 考虑是否必要 一般来说 F[A](...) 只发生在函数
-    expr: Box<Expr>,
-    typ: Box<Type>,
   },
   /// Let with generalization (inside expressions).
   Let {
@@ -981,8 +971,8 @@ impl TypeChecker {
 
   // ── Core inference ────────────────────────────────────────────────────────
   //
-  // `kind_env` grows when entering `TypeLambda` — it carries the kind of each type
-  // parameter in scope so that type annotations referencing them kind-check.
+  // `kind_env` grows when entering a generic lambda's `type_params` — it carries
+  // the kind of each type parameter in scope so annotations referencing them kind-check.
 
   fn infer(
     expr: &Expr,
@@ -1002,42 +992,39 @@ impl TypeChecker {
       }
 
       Expr::Lambda {
+        type_params,
         params,
         body,
         return_type,
-      } => Self::infer_lambda(params, body, return_type, env, state, registry, kind_env),
-
-      Expr::Call { callee, params } => {
-        Self::infer_call(callee, params, env, state, registry, kind_env)
+      } => {
+        // Generic lambda `[A](x: A) => …`: bind type params rigidly, infer the
+        // value lambda, then wrap the result in a Forall per type param.
+        let ext_kind_env = type_params
+          .iter()
+          .fold(kind_env.clone(), |ke, tp| ke.extend(tp.clone(), Kind::Star));
+        let lambda_type = Self::infer_lambda(
+          params,
+          body,
+          return_type,
+          env,
+          state,
+          registry,
+          &ext_kind_env,
+        )?;
+        let lambda_type = state.apply_subs(&lambda_type);
+        Ok(type_params.iter().rev().fold(lambda_type, |acc, tp| {
+          Type::Forall(tp.clone(), Kind::Star, Box::new(acc))
+        }))
       }
+
+      Expr::Call {
+        callee,
+        type_args,
+        params,
+      } => Self::infer_call(callee, type_args, params, env, state, registry, kind_env),
 
       Expr::Case { scrutinee, arms } => {
         Self::infer_case(scrutinee, arms, env, state, registry, kind_env)
-      }
-
-      // Λα. e — bind α in kind_env (kind *), infer body, wrap result in ∀(α:*).
-      Expr::TypeLambda { type_param, body } => {
-        let ext = kind_env.extend(type_param.clone(), Kind::Star);
-        let body_type = Self::infer(body, env, state, registry, &ext)?;
-        let body_type = state.apply_subs(&body_type);
-        Ok(Type::Forall(
-          type_param.clone(),
-          Kind::Star,
-          Box::new(body_type),
-        ))
-      }
-      // e [τ] — type application.
-      Expr::TypeApply { expr, typ } => {
-        let expr_type = Self::infer(expr, env, state, registry, kind_env)?;
-        match state.apply_subs(&expr_type).normalize() {
-          Type::Forall(var, k, body) => {
-            registry
-              .check_kind(typ, &k, kind_env)
-              .map_err(|e| format!("In type-application argument: {}", e))?;
-            Ok(body.subst_type(&var, typ).normalize())
-          }
-          other => Err(format!("Type application requires ∀α. τ, got: {}", other)),
-        }
       }
       Expr::Let {
         name,
@@ -1126,13 +1113,37 @@ impl TypeChecker {
 
   fn infer_call(
     callee: &Expr,
+    type_args: &[Type],
     params: &[Expr],
     env: &TypeEnv,
     state: &mut InferState,
     registry: &TypeRegistry,
     kind_env: &KindEnv,
   ) -> Result<Type, String> {
-    let mut cur = Self::infer(callee, env, state, registry, kind_env)?;
+    // With explicit type args, take the callee's polymorphic scheme without
+    // eager instantiation; otherwise infer normally (Ident instantiates).
+    let mut cur = if type_args.is_empty() {
+      Self::infer(callee, env, state, registry, kind_env)?
+    } else {
+      match callee {
+        Expr::Ident(name) => env
+          .get(name)
+          .ok_or_else(|| format!("Unbound variable: '{}'", name))?,
+        _ => Self::infer(callee, env, state, registry, kind_env)?,
+      }
+    };
+    // Explicit type application `f[Int]`: instantiate Forall binders with the args.
+    for arg in type_args {
+      cur = match state.apply_subs(&cur).normalize() {
+        Type::Forall(var, k, body) => {
+          registry
+            .check_kind(arg, &k, kind_env)
+            .map_err(|e| format!("In type-application argument: {}", e))?;
+          body.subst_type(&var, arg).normalize()
+        }
+        other => return Err(format!("Type application requires ∀α. τ, got: {}", other)),
+      };
+    }
     for param in params {
       let param_type = Self::infer(param, env, state, registry, kind_env)?;
       let ret_type = state.fresh_var();
@@ -1863,6 +1874,7 @@ mod tests {
   fn test_identity_function() {
     let c = TypeChecker::new();
     let id = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".to_string(), None)],
       body: Box::new(Expr::Ident("x".to_string())),
       return_type: None,
@@ -1878,6 +1890,7 @@ mod tests {
   fn test_annotated_identity() {
     let c = TypeChecker::new();
     let id = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".to_string(), Some(Type::int()))],
       body: Box::new(Expr::Ident("x".to_string())),
       return_type: Some(Type::int()),
@@ -1892,7 +1905,9 @@ mod tests {
   fn test_function_application() {
     let c = TypeChecker::new();
     let app = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".to_string(), Some(Type::int()))],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: Some(Type::int()),
@@ -1933,7 +1948,9 @@ mod tests {
   fn test_type_mismatch() {
     let c = TypeChecker::new();
     let e = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".to_string(), Some(Type::int()))],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
@@ -1972,8 +1989,10 @@ mod tests {
   fn test_occurs_check() {
     let c = TypeChecker::new();
     let omega = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".to_string(), None)],
       body: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("x".to_string())),
         params: vec![Expr::Ident("x".to_string())],
       }),
@@ -1987,8 +2006,10 @@ mod tests {
     let c = TypeChecker::new();
     // K combinator: λa. λb. a
     let k = Expr::Lambda {
+      type_params: vec![],
       params: vec![("a".to_string(), None)],
       body: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("b".to_string(), None)],
         body: Box::new(Expr::Ident("a".to_string())),
         return_type: None,
@@ -2013,13 +2034,11 @@ mod system_f_tests {
   use super::*;
 
   fn poly_id() -> Expr {
-    Expr::TypeLambda {
-      type_param: "α".to_string(),
-      body: Box::new(Expr::Lambda {
-        params: vec![("x".to_string(), Some(Type::type_var("α")))],
-        body: Box::new(Expr::Ident("x".to_string())),
-        return_type: None,
-      }),
+    Expr::Lambda {
+      type_params: vec!["α".to_string()],
+      params: vec![("x".to_string(), Some(Type::type_var("α")))],
+      body: Box::new(Expr::Ident("x".to_string())),
+      return_type: None,
     }
   }
   #[test]
@@ -2041,9 +2060,10 @@ mod system_f_tests {
   #[test]
   fn test_ty_app_int() {
     let c = TypeChecker::new();
-    let e = Expr::TypeApply {
-      expr: Box::new(poly_id()),
-      typ: Box::new(Type::int()),
+    let e = Expr::Call {
+      callee: Box::new(poly_id()),
+      type_args: vec![Type::int()],
+      params: vec![],
     };
     assert_eq!(
       c.type_of(&e).unwrap(),
@@ -2053,13 +2073,15 @@ mod system_f_tests {
   #[test]
   fn test_ty_app_on_monotype_fails() {
     let c = TypeChecker::new();
-    let e = Expr::TypeApply {
-      expr: Box::new(Expr::Lambda {
+    let e = Expr::Call {
+      callee: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".to_string(), Some(Type::int()))],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
-      typ: Box::new(Type::int()),
+      type_args: vec![Type::int()],
+      params: vec![],
     };
     assert!(c.type_of(&e).is_err());
   }
@@ -2085,12 +2107,14 @@ mod system_f_tests {
       name: "id".to_string(),
       annotation: None,
       value: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".to_string(), None)],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
       body: Box::new(Expr::Case {
         scrutinee: Box::new(Expr::Call {
+          type_args: vec![],
           callee: Box::new(Expr::Ident("id".to_string())),
           params: vec![Expr::Literal(Literal::Bool(true))],
         }),
@@ -2098,6 +2122,7 @@ mod system_f_tests {
           (
             Pattern::Literal(Literal::Bool(true)),
             Expr::Call {
+              type_args: vec![],
               callee: Box::new(Expr::Ident("id".to_string())),
               params: vec![Expr::Literal(Literal::Int(1))],
             },
@@ -2105,6 +2130,7 @@ mod system_f_tests {
           (
             Pattern::Literal(Literal::Bool(false)),
             Expr::Call {
+              type_args: vec![],
               callee: Box::new(Expr::Ident("id".to_string())),
               params: vec![Expr::Literal(Literal::Int(2))],
             },
@@ -2126,11 +2152,13 @@ mod system_f_tests {
         Type::arrow(Type::type_var("a"), Type::type_var("a")),
       )),
       value: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".to_string(), None)],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
       body: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("id".to_string())),
         params: vec![Expr::Literal(Literal::Int(99))],
       }),
@@ -2146,11 +2174,13 @@ mod system_f_tests {
       name: "id".to_string(),
       annotation: None,
       value: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".to_string(), None)],
         body: Box::new(Expr::Ident("x".to_string())),
         return_type: None,
       }),
       body: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("id".to_string())),
         params: vec![Expr::Ident("id".to_string())],
       }),
@@ -2543,6 +2573,7 @@ mod statement_tests {
         name: "id".to_string(),
         annotation: None,
         value: Expr::Lambda {
+          type_params: vec![],
           params: vec![("x".to_string(), None)],
           body: Box::new(Expr::Ident("x".to_string())),
           return_type: None,
@@ -2561,6 +2592,7 @@ mod statement_tests {
     // Using id at two different types in a subsequent expression.
     let expr = Expr::Case {
       scrutinee: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("id".to_string())),
         params: vec![Expr::Literal(Literal::Bool(true))],
       }),
@@ -2568,6 +2600,7 @@ mod statement_tests {
         (
           Pattern::Literal(Literal::Bool(true)),
           Expr::Call {
+            type_args: vec![],
             callee: Box::new(Expr::Ident("id".to_string())),
             params: vec![Expr::Literal(Literal::Int(1))],
           },
@@ -2592,6 +2625,7 @@ mod statement_tests {
           Type::arrow(Type::type_var("a"), Type::type_var("a")),
         )),
         value: Expr::Lambda {
+          type_params: vec![],
           params: vec![("x".to_string(), None)],
           body: Box::new(Expr::Ident("x".to_string())),
           return_type: None,
@@ -2601,6 +2635,7 @@ mod statement_tests {
 
     // Applying id to an Int should give Int.
     let expr = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("id".to_string())),
       params: vec![Expr::Literal(Literal::Int(7))],
     };
@@ -2639,6 +2674,7 @@ mod statement_tests {
 
     // Just 42  should give  Maybe Int
     let expr = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("Just".to_string())),
       params: vec![Expr::Literal(Literal::Int(42))],
     };
@@ -3286,6 +3322,7 @@ mod checker_coverage_tests {
       Type::forall("a", Type::arrow(Type::type_var("a"), Type::type_var("a"))),
     );
     let e = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("id".into())),
       params: vec![Expr::Literal(Literal::Int(1))],
     };
@@ -3326,11 +3363,13 @@ mod checker_coverage_tests {
   #[test]
   fn multi_param_lambda_applies_two_args() {
     let f = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".into(), None), ("y".into(), None)],
       body: Box::new(Expr::Ident("x".into())),
       return_type: None,
     };
     let e = Expr::Call {
+      type_args: vec![],
       callee: Box::new(f),
       params: vec![
         Expr::Literal(Literal::Int(1)),
@@ -3342,11 +3381,13 @@ mod checker_coverage_tests {
   #[test]
   fn multi_arg_call_returns_last_param_type() {
     let f = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".into(), None), ("y".into(), None)],
       body: Box::new(Expr::Ident("y".into())),
       return_type: None,
     };
     let e = Expr::Call {
+      type_args: vec![],
       callee: Box::new(f),
       params: vec![
         Expr::Literal(Literal::Int(1)),
@@ -3358,6 +3399,7 @@ mod checker_coverage_tests {
   #[test]
   fn return_annotation_mismatch_fails() {
     let f = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".into(), Some(Type::int()))],
       body: Box::new(Expr::Literal(Literal::Bool(true))),
       return_type: Some(Type::int()),
@@ -3392,6 +3434,7 @@ mod checker_coverage_tests {
       },
     );
     let f = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".into(), Some(Type::Con("Maybe".into())))],
       body: Box::new(Expr::Ident("x".into())),
       return_type: None,
@@ -3401,6 +3444,7 @@ mod checker_coverage_tests {
   #[test]
   fn arrow_annotation_mismatch_fails_via_check() {
     let f = Expr::Lambda {
+      type_params: vec![],
       params: vec![("x".into(), Some(Type::int()))],
       body: Box::new(Expr::Ident("x".into())),
       return_type: None,
@@ -3429,6 +3473,7 @@ mod interpreter_coverage_tests {
       Type::arrow(Type::int(), Type::int())
     );
     let e = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("magic".into())),
       params: vec![Expr::Literal(Literal::Int(1))],
     };
@@ -3494,6 +3539,7 @@ mod interpreter_coverage_tests {
       })
       .unwrap();
     let e = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("MkPair".into())),
       params: vec![
         Expr::Literal(Literal::Int(1)),
@@ -3517,10 +3563,12 @@ mod interpreter_coverage_tests {
       })
       .unwrap();
     let e1 = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("MkBox".into())),
       params: vec![Expr::Literal(Literal::Int(1))],
     };
     let e2 = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("MkBox".into())),
       params: vec![Expr::Literal(Literal::Bool(true))],
     };
@@ -3542,19 +3590,14 @@ mod interpreter_coverage_tests {
 mod system_f_coverage_tests {
   use super::*;
   fn poly_const() -> Expr {
-    Expr::TypeLambda {
-      type_param: "a".into(),
-      body: Box::new(Expr::TypeLambda {
-        type_param: "b".into(),
-        body: Box::new(Expr::Lambda {
-          params: vec![
-            ("x".into(), Some(Type::type_var("a"))),
-            ("y".into(), Some(Type::type_var("b"))),
-          ],
-          body: Box::new(Expr::Ident("x".into())),
-          return_type: None,
-        }),
-      }),
+    Expr::Lambda {
+      type_params: vec!["a".into(), "b".into()],
+      params: vec![
+        ("x".into(), Some(Type::type_var("a"))),
+        ("y".into(), Some(Type::type_var("b"))),
+      ],
+      body: Box::new(Expr::Ident("x".into())),
+      return_type: None,
     }
   }
   #[test]
@@ -3565,13 +3608,8 @@ mod system_f_coverage_tests {
   #[test]
   fn nested_ty_app_then_call_returns_first_arg_type() {
     let e = Expr::Call {
-      callee: Box::new(Expr::TypeApply {
-        expr: Box::new(Expr::TypeApply {
-          expr: Box::new(poly_const()),
-          typ: Box::new(Type::int()),
-        }),
-        typ: Box::new(Type::bool()),
-      }),
+      callee: Box::new(poly_const()),
+      type_args: vec![Type::int(), Type::bool()],
       params: vec![
         Expr::Literal(Literal::Int(1)),
         Expr::Literal(Literal::Bool(true)),
@@ -3581,19 +3619,15 @@ mod system_f_coverage_tests {
   }
   #[test]
   fn ty_app_then_call_instantiates_monotype() {
-    let id = Expr::TypeLambda {
-      type_param: "a".into(),
-      body: Box::new(Expr::Lambda {
-        params: vec![("x".into(), Some(Type::type_var("a")))],
-        body: Box::new(Expr::Ident("x".into())),
-        return_type: None,
-      }),
+    let id = Expr::Lambda {
+      type_params: vec!["a".into()],
+      params: vec![("x".into(), Some(Type::type_var("a")))],
+      body: Box::new(Expr::Ident("x".into())),
+      return_type: None,
     };
     let e = Expr::Call {
-      callee: Box::new(Expr::TypeApply {
-        expr: Box::new(id),
-        typ: Box::new(Type::int()),
-      }),
+      callee: Box::new(id),
+      type_args: vec![Type::int()],
       params: vec![Expr::Literal(Literal::Int(7))],
     };
     assert_eq!(TypeChecker::new().type_of(&e).unwrap(), Type::int());
@@ -3601,6 +3635,7 @@ mod system_f_coverage_tests {
   #[test]
   fn polymorphic_parameter_annotation_rank_n() {
     let f = Expr::Lambda {
+      type_params: vec![],
       params: vec![(
         "f".into(),
         Some(Type::forall(
@@ -3609,6 +3644,7 @@ mod system_f_coverage_tests {
         )),
       )],
       body: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("f".into())),
         params: vec![Expr::Literal(Literal::Int(1))],
       }),
@@ -3632,18 +3668,17 @@ mod system_f_coverage_tests {
         constructors: vec![],
       },
     );
-    let id = Expr::TypeLambda {
-      type_param: "a".into(),
-      body: Box::new(Expr::Lambda {
-        params: vec![("x".into(), Some(Type::type_var("a")))],
-        body: Box::new(Expr::Ident("x".into())),
-        return_type: None,
-      }),
+    let id = Expr::Lambda {
+      type_params: vec!["a".into()],
+      params: vec![("x".into(), Some(Type::type_var("a")))],
+      body: Box::new(Expr::Ident("x".into())),
+      return_type: None,
     };
     // id : ∀(a:*). a → a; Maybe : * → * — applying at Maybe must be rejected
-    let e = Expr::TypeApply {
-      expr: Box::new(id),
-      typ: Box::new(Type::Con("Maybe".into())),
+    let e = Expr::Call {
+      callee: Box::new(id),
+      type_args: vec![Type::Con("Maybe".into())],
+      params: vec![],
     };
     assert!(c.type_of(&e).is_err());
   }
@@ -3658,8 +3693,10 @@ mod recursion_alias_tests {
       name: "f".into(),
       annotation: None,
       value: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".into(), None)],
         body: Box::new(Expr::Call {
+          type_args: vec![],
           callee: Box::new(Expr::Ident("f".into())),
           params: vec![Expr::Ident("x".into())],
         }),
@@ -3675,14 +3712,17 @@ mod recursion_alias_tests {
       name: "f".into(),
       annotation: Some(Type::arrow(Type::int(), Type::int())),
       value: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("n".into(), Some(Type::int()))],
         body: Box::new(Expr::Call {
+          type_args: vec![],
           callee: Box::new(Expr::Ident("f".into())),
           params: vec![Expr::Ident("n".into())],
         }),
         return_type: None,
       }),
       body: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("f".into())),
         params: vec![Expr::Literal(Literal::Int(0))],
       }),
@@ -3697,8 +3737,10 @@ mod recursion_alias_tests {
         name: "loop".into(),
         annotation: Some(Type::arrow(Type::int(), Type::int())),
         value: Expr::Lambda {
+          type_params: vec![],
           params: vec![("n".into(), Some(Type::int()))],
           body: Box::new(Expr::Call {
+            type_args: vec![],
             callee: Box::new(Expr::Ident("loop".into())),
             params: vec![Expr::Ident("n".into())],
           }),
@@ -3717,11 +3759,13 @@ mod recursion_alias_tests {
       name: "id".into(),
       annotation: None,
       value: Box::new(Expr::Lambda {
+        type_params: vec![],
         params: vec![("x".into(), None)],
         body: Box::new(Expr::Ident("x".into())),
         return_type: None,
       }),
       body: Box::new(Expr::Call {
+        type_args: vec![],
         callee: Box::new(Expr::Ident("id".into())),
         params: vec![Expr::Literal(Literal::Int(1))],
       }),
@@ -3790,6 +3834,7 @@ mod case_tests {
   }
   fn just(n: i64) -> Expr {
     Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("Just".into())),
       params: vec![Expr::Literal(Literal::Int(n))],
     }
@@ -3908,6 +3953,7 @@ mod case_tests {
     let i = with_maybe();
     // Maybe (Maybe Int): Nothing | Just Nothing | Just (Just x)
     let inner = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("Just".into())),
       params: vec![just(1)],
     };
@@ -3943,6 +3989,7 @@ mod case_tests {
   fn case_nested_adt_missing_inner_fails() {
     let i = with_maybe();
     let inner = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("Just".into())),
       params: vec![just(1)],
     };
@@ -4052,6 +4099,7 @@ mod case_tests {
     })
     .unwrap();
     let scrut = Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident("MkPair".into())),
       params: vec![
         Expr::Literal(Literal::Int(1)),
@@ -4076,12 +4124,14 @@ mod mutual_recursion_tests {
   use super::*;
   fn call(name: &str, arg: Expr) -> Expr {
     Expr::Call {
+      type_args: vec![],
       callee: Box::new(Expr::Ident(name.into())),
       params: vec![arg],
     }
   }
   fn lam_int(body: Expr) -> Expr {
     Expr::Lambda {
+      type_params: vec![],
       params: vec![("n".into(), Some(Type::int()))],
       body: Box::new(body),
       return_type: None,
@@ -4117,6 +4167,7 @@ mod mutual_recursion_tests {
         name: "f".into(),
         annotation: None,
         value: Expr::Lambda {
+          type_params: vec![],
           params: vec![("x".into(), None)],
           body: Box::new(call("g", Expr::Ident("x".into()))),
           return_type: None,
@@ -4126,6 +4177,7 @@ mod mutual_recursion_tests {
         name: "g".into(),
         annotation: None,
         value: Expr::Lambda {
+          type_params: vec![],
           params: vec![("x".into(), None)],
           body: Box::new(call("f", Expr::Ident("x".into()))),
           return_type: None,
@@ -4187,6 +4239,7 @@ mod adt_feature_tests {
   }
   fn call(n: &str, args: Vec<Expr>) -> Expr {
     Expr::Call {
+      type_args: vec![],
       callee: Box::new(ident(n)),
       params: args,
     }
