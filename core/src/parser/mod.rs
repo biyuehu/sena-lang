@@ -4,6 +4,7 @@ use error::ParseError;
 use precedence::Precedence;
 
 pub mod ast;
+pub mod canonical;
 pub mod error;
 pub mod precedence;
 
