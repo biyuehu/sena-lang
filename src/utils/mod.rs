@@ -1,7 +1,5 @@
-use crate::utils::temp::convert_program;
 use sena_core::typechecker::{Interpreter, Type};
 use std::fmt::Display;
-mod temp;
 pub enum RunningMode {
   Lexer,
   Parser,
@@ -41,9 +39,6 @@ impl Display for RunningMode {
   }
 }
 pub fn type_of_code(code: &str, inter: &mut Interpreter) -> Result<Type, String> {
-  let program = convert_program(sena_core::pipeline::get_ast(code)?);
-  inter
-    .process_stmts(program.as_slice())
+  sena_core::pipeline::check_canonical(code, inter)
     .map(|vec| vec.last().unwrap_or(&Type::unit()).clone())
-    .map_err(|err| format!("Checker error: {}", err))
 }
