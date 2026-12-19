@@ -13,6 +13,7 @@ use std::fs;
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
+pub mod canonical;
 pub mod error;
 pub mod object;
 
