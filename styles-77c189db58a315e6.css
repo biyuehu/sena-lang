@@ -1,0 +1,78 @@
+body {
+  font-family: Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+.container * {
+  margin: 0.5rem 0.2rem;
+}
+
+textarea {
+  width: 80%;
+  height: 500px;
+  max-height: 55vh;
+  padding: 10px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  resize: vertical;
+  display: block;
+  margin-bottom: 1rem;
+}
+
+textarea:focus {
+  outline: none;
+  border-color: #FBBBA0;
+}
+
+select {
+  padding: 5px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  margin-bottom: 1rem;
+}
+
+button {
+  padding: 10px 20px;
+  border: none;
+  border-radius: 4px;
+  background-color: #FBBBA0;
+  color: #fff;
+  cursor: pointer;
+}
+
+button:hover {
+  background-color: #FDBEAA;
+}
+
+.result {
+  font-size: 0.8rem;
+  margin-top: 0.5rem;
+  width: 97vw;
+  word-break: break-all;
+}
+
+.error {
+  color: red;
+}
+
+a {
+  color: #FBBBA0;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+h1 {
+  color: #FBBBA0;
+  font-size: 2rem;
+}
+
+/*# sourceMappingURL=data:application/json;charset=utf-8,%7B%22version%22:3,%22sourceRoot%22:%22%22,%22sources%22:%5B%22../../public/styles.scss%22%5D,%22names%22:%5B%5D,%22mappings%22:%22AAAA;EACI;EACA;EACA;;;AAGJ;EACI;EACA;EACA;;AAEA;EACI;;;AAIR;EACI;EACA;EACA;EACA;EACA;EACA;EACA;EACA;EACA;;;AAGJ;EACI;EACA;;;AAGJ;EACI;EACA;EACA;EACA;;;AAGJ;EACI;EACA;EACA;EACA;EACA;EACA;;;AAGJ;EACI;;;AAGJ;EACI;EACA;EACA;EACA;;;AAGJ;EACI;;;AAGJ;EACI;EACA;;;AAGJ;EACI;;;AAGJ;EACI;EACA%22,%22file%22:%22styles.css%22,%22sourcesContent%22:%5B%22body%20%7B%5Cn%20%20%20%20font-family:%20Arial,%20sans-serif;%5Cn%20%20%20%20font-size:%2016px;%5Cn%20%20%20%20line-height:%201.5;%5Cn%7D%5Cn%5Cn.container%20%7B%5Cn%20%20%20%20max-width:%201200px;%5Cn%20%20%20%20margin:%200%20auto;%5Cn%20%20%20%20padding:%200%2020px;%5Cn%5Cn%20%20%20%20*%20%7B%5Cn%20%20%20%20%20%20%20%20margin:%200.5rem%200.2rem;%5Cn%20%20%20%20%7D%5Cn%7D%5Cn%5Cntextarea%20%7B%5Cn%20%20%20%20width:%2080%25;%5Cn%20%20%20%20height:%20500px;%5Cn%20%20%20%20max-height:%2055vh;%5Cn%20%20%20%20padding:%2010px;%5Cn%20%20%20%20border:%201px%20solid%20%23ccc;%5Cn%20%20%20%20border-radius:%204px;%5Cn%20%20%20%20resize:%20vertical;%5Cn%20%20%20%20display:%20block;%5Cn%20%20%20%20margin-bottom:%201rem;%5Cn%7D%5Cn%5Cntextarea:focus%20%7B%5Cn%20%20%20%20outline:%20none;%5Cn%20%20%20%20border-color:%20%23FBBBA0;%5Cn%7D%5Cn%5Cnselect%20%7B%5Cn%20%20%20%20padding:%205px;%5Cn%20%20%20%20border:%201px%20solid%20%23ccc;%5Cn%20%20%20%20border-radius:%204px;%5Cn%20%20%20%20margin-bottom:%201rem;%5Cn%7D%5Cn%5Cnbutton%20%7B%5Cn%20%20%20%20padding:%2010px%2020px;%5Cn%20%20%20%20border:%20none;%5Cn%20%20%20%20border-radius:%204px;%5Cn%20%20%20%20background-color:%20%23FBBBA0;%5Cn%20%20%20%20color:%20%23fff;%5Cn%20%20%20%20cursor:%20pointer;%5Cn%7D%5Cn%5Cnbutton:hover%20%7B%5Cn%20%20%20%20background-color:%20%23FDBEAA;%5Cn%7D%5Cn%5Cn.result%20%7B%5Cn%20%20%20%20font-size:%200.8rem;%5Cn%20%20%20%20margin-top:%200.5rem;%5Cn%20%20%20%20width:%2097vw;%5Cn%20%20%20%20word-break:%20break-all;%5Cn%7D%5Cn%5Cn.error%20%7B%5Cn%20%20%20%20color:%20red;%5Cn%7D%5Cn%5Cna%20%7B%5Cn%20%20%20%20color:%20%23FBBBA0;%5Cn%20%20%20%20text-decoration:%20none;%5Cn%7D%5Cn%5Cna:hover%20%7B%5Cn%20%20%20%20text-decoration:%20underline;%5Cn%7D%5Cn%5Cnh1%20%7B%5Cn%20%20%20%20color:%20%23FBBBA0;%5Cn%20%20%20%20font-size:%202rem;%5Cn%7D%22%5D%7D */
