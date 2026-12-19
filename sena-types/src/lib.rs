@@ -382,12 +382,16 @@ pub enum TypeDecl {
 #[derive(Clone, Debug)]
 pub struct TypeRegistry {
   declarations: HashMap<String, TypeDecl>,
+  /// GADT constructor return types (constructor name → refined return), used to
+  /// decide which constructors are possible for a given scrutinee type.
+  constructor_returns: HashMap<String, Type>,
 }
 
 impl TypeRegistry {
   pub fn new() -> Self {
     let mut registry = Self {
       declarations: HashMap::new(),
+      constructor_returns: HashMap::new(),
     };
     for name in &["Int", "Float", "Bool", "String", "Char", "Unit"] {
       registry
@@ -546,13 +550,16 @@ impl TypeRegistry {
     adt_name: &str,
     params: &[(String, Kind)],
     fields: &[Type],
+    return_type: Option<Type>,
   ) -> Type {
-    // Applied result type: `((Con(name) a₁) a₂) … aₙ`
-    let result_type = params
-      .iter()
-      .fold(Type::Con(adt_name.to_string()), |acc, (p, _)| {
-        Type::App(Box::new(acc), Box::new(Type::TypeVar(p.to_string())))
-      });
+    // Result type: explicit GADT return if given, else `((Con(name) a₁) … aₙ)`.
+    let result_type = return_type.unwrap_or_else(|| {
+      params
+        .iter()
+        .fold(Type::Con(adt_name.to_string()), |acc, (p, _)| {
+          Type::App(Box::new(acc), Box::new(Type::TypeVar(p.to_string())))
+        })
+    });
     // Arrow chain over fields.
     let inner = fields.iter().rfold(result_type, |ret, field| {
       Type::Arrow(Box::new(field.clone()), Box::new(ret))
@@ -1024,7 +1031,7 @@ impl TypeChecker {
       } => Self::infer_call(callee, type_args, params, env, state, registry, kind_env),
 
       Expr::Case { scrutinee, arms } => {
-        Self::infer_case(scrutinee, arms, env, state, registry, kind_env)
+        Self::infer_case(scrutinee, arms, env, state, registry, kind_env, None)
       }
       Expr::Let {
         name,
@@ -1095,14 +1102,29 @@ impl TypeChecker {
       })
       .collect::<Result<Vec<_>, String>>()?;
 
-    let body_type = Self::infer(body, &new_env, state, registry, kind_env)?;
-
-    if let Some(ret) = return_type {
-      registry
-        .check_kind(ret, &Kind::Star, kind_env)
-        .map_err(|e| format!("Return type annotation: {}", e))?;
-      state.push_constraint(body_type.clone(), ret.clone());
-    }
+    let body_type = match return_type {
+      Some(ret) => {
+        registry
+          .check_kind(ret, &Kind::Star, kind_env)
+          .map_err(|e| format!("Return type annotation: {}", e))?;
+        if let Expr::Case { scrutinee, arms } = body {
+          Self::infer_case(
+            scrutinee,
+            arms,
+            &new_env,
+            state,
+            registry,
+            kind_env,
+            Some(ret),
+          )?
+        } else {
+          let inferred = Self::infer(body, &new_env, state, registry, kind_env)?;
+          state.push_constraint(inferred.clone(), ret.clone());
+          inferred
+        }
+      }
+      None => Self::infer(body, &new_env, state, registry, kind_env)?,
+    };
 
     Ok(
       param_tys
@@ -1163,14 +1185,55 @@ impl TypeChecker {
     state: &mut InferState,
     registry: &TypeRegistry,
     kind_env: &KindEnv,
+    expected: Option<&Type>,
   ) -> Result<Type, String> {
     let scrut_type = Self::infer(scrutinee, env, state, registry, kind_env)?;
-    let result_type = state.fresh_var();
+    // Resolve the scrutinee first so each arm refines against a concrete type.
+    state.solve_constraints(registry)?;
+    let scrut_type = state.apply_subs(&scrut_type);
+    // In checking mode (expected given, e.g. a lambda return type) the result
+    // type IS the expected type, so GADT refinement applies to it per arm.
+    let result_type = match expected {
+      Some(t) => t.clone(),
+      None => state.fresh_var(),
+    };
     for (pattern, body) in arms {
       let mut arm_env = TypeEnv::extend(env.clone());
-      Self::infer_pattern(pattern, &scrut_type, &mut arm_env, state, registry)?;
+      // GADT refinement is local to each arm: snapshot global substitution and
+      // constraints, refine the scrutinee's rigid vars against the constructor
+      // return, solve this arm locally, then restore so incompatible refinements
+      // across arms (a ~ Int vs a ~ Bool) don't clash.
+      let saved_subs = state.substitutions.clone();
+      let saved_constraints = take(&mut state.constraints);
+      let ctor_ret = Self::infer_pattern(pattern, &scrut_type, &mut arm_env, state, registry)?;
+      let mut theta = HashMap::new();
+      let possible = match &ctor_ret {
+        Some(ret) => Self::refine_rigid(&scrut_type, ret, &mut theta),
+        None => true,
+      };
+      if !possible {
+        // Constructor impossible for this scrutinee type: arm is unreachable.
+        state.substitutions = saved_subs;
+        state.constraints = saved_constraints;
+        continue;
+      }
+      if let Some(ret) = &ctor_ret {
+        state.push_constraint(
+          Self::apply_theta(&scrut_type, &theta),
+          Self::apply_theta(ret, &theta),
+        );
+      }
+      state.solve_constraints(registry)?;
+      for (_, ty) in arm_env.bindings.iter_mut() {
+        *ty = Self::apply_theta(&state.apply_subs(ty), &theta);
+      }
+      let refined_result = Self::apply_theta(&state.apply_subs(&result_type), &theta);
       let body_type = Self::infer(body, &arm_env, state, registry, kind_env)?;
-      state.push_constraint(body_type, result_type.clone());
+      state.solve_constraints(registry)?;
+      let body_type = Self::apply_theta(&state.apply_subs(&body_type), &theta);
+      state.substitutions = saved_subs;
+      state.constraints = saved_constraints;
+      state.push_constraint(body_type, refined_result);
     }
     // Resolve so the scrutinee type is concrete for the exhaustiveness check.
     state.solve_constraints(registry)?;
@@ -1178,23 +1241,25 @@ impl TypeChecker {
     Ok(result_type)
   }
 
+  /// Returns the constructor's result type for `Constructor` patterns (so the
+  /// caller can refine the scrutinee against it for GADTs), else `None`.
   fn infer_pattern(
     pattern: &Pattern,
     scrut_type: &Type,
     env: &mut TypeEnv,
     state: &mut InferState,
     registry: &TypeRegistry,
-  ) -> Result<(), String> {
+  ) -> Result<Option<Type>, String> {
     match pattern {
-      Pattern::Wildcard => Ok(()),
+      Pattern::Wildcard => Ok(None),
       Pattern::Ident(name) => {
         env.insert(name.clone(), scrut_type.clone());
-        Ok(())
+        Ok(None)
       }
       Pattern::Literal(literal) => {
         let lit_type = Self::infer_literal(literal)?;
         state.push_constraint(scrut_type.clone(), lit_type);
-        Ok(())
+        Ok(None)
       }
       Pattern::Constructor(name, args) => {
         let scheme = env
@@ -1215,9 +1280,57 @@ impl TypeChecker {
             }
           }
         }
-        state.push_constraint(scrut_type.clone(), cur);
-        Ok(())
+        Ok(Some(cur))
       }
+    }
+  }
+
+  /// Match scrutinee against a constructor return type, collecting refinements
+  /// for rigid type variables (GADT local equality). Unification variables are
+  /// left to `unify`. Returns false if shapes are incompatible (constructor
+  /// impossible for this scrutinee).
+  fn refine_rigid(scrut: &Type, target: &Type, theta: &mut HashMap<String, Type>) -> bool {
+    match (scrut, target) {
+      (Type::TypeVar(v), _) => {
+        theta.insert(v.clone(), target.clone());
+        true
+      }
+      (_, Type::TypeVar(v)) => {
+        theta.insert(v.clone(), scrut.clone());
+        true
+      }
+      (Type::Var(_), _) | (_, Type::Var(_)) => true,
+      (Type::Con(a), Type::Con(b)) => a == b,
+      (Type::App(f1, a1), Type::App(f2, a2)) => {
+        Self::refine_rigid(f1, f2, theta) && Self::refine_rigid(a1, a2, theta)
+      }
+      (Type::Arrow(p1, r1), Type::Arrow(p2, r2)) => {
+        Self::refine_rigid(p1, p2, theta) && Self::refine_rigid(r1, r2, theta)
+      }
+      _ => false,
+    }
+  }
+
+  fn apply_theta(ty: &Type, theta: &HashMap<String, Type>) -> Type {
+    match ty {
+      Type::TypeVar(v) => theta.get(v).cloned().unwrap_or_else(|| ty.clone()),
+      Type::App(f, a) => Type::App(
+        Box::new(Self::apply_theta(f, theta)),
+        Box::new(Self::apply_theta(a, theta)),
+      ),
+      Type::Arrow(p, r) => Type::Arrow(
+        Box::new(Self::apply_theta(p, theta)),
+        Box::new(Self::apply_theta(r, theta)),
+      ),
+      Type::Forall(v, k, b) => {
+        Type::Forall(v.clone(), k.clone(), Box::new(Self::apply_theta(b, theta)))
+      }
+      Type::TypeAbs { param, kind, body } => Type::TypeAbs {
+        param: param.clone(),
+        kind: kind.clone(),
+        body: Box::new(Self::apply_theta(body, theta)),
+      },
+      _ => ty.clone(),
     }
   }
 
@@ -1264,6 +1377,14 @@ impl TypeChecker {
       {
         let instance_args = Self::adt_args(&first_ty);
         for (cname, fields) in constructors {
+          // GADT: a constructor whose return type cannot match the scrutinee is
+          // impossible here and need not be covered.
+          if let Some(ret) = registry.constructor_returns.get(cname) {
+            let mut theta = HashMap::new();
+            if !Self::refine_rigid(&first_ty, ret, &mut theta) {
+              continue;
+            }
+          }
           let explicit: Vec<Vec<Pattern>> = rows
             .iter()
             .filter_map(|r| match &r[0] {
@@ -1466,6 +1587,14 @@ pub enum Statement {
     annotation: Option<Type>,
     constructors: Vec<(String, Vec<Type>)>,
   },
+  /// Generalized ADT: each constructor carries an explicit return type, e.g.
+  /// `NumOp : Expr Int -> Expr Int -> Expr Int`. Matching a constructor refines
+  /// the scrutinee type locally in that arm.
+  Gadt {
+    name: String,
+    params: Vec<(String, Kind)>,
+    constructors: Vec<(String, Vec<Type>, Type)>,
+  },
   Expr(Expr),
 }
 
@@ -1582,6 +1711,13 @@ impl Interpreter {
       } => self
         .process_type(name, params, annotation, constructors)
         .map(|_| Type::unit()),
+      Statement::Gadt {
+        name,
+        params,
+        constructors,
+      } => self
+        .process_gadt(name, params, constructors)
+        .map(|_| Type::unit()),
       Statement::Let {
         name,
         annotation,
@@ -1697,7 +1833,8 @@ impl Interpreter {
       );
 
       for (constructor_name, fields) in &resolved_ctors {
-        let constructor_type = TypeRegistry::synthesize_constructor_type(&name, &params, fields);
+        let constructor_type =
+          TypeRegistry::synthesize_constructor_type(&name, &params, fields, None);
         self
           .checker
           .env
@@ -1705,6 +1842,86 @@ impl Interpreter {
       }
     }
 
+    Ok(())
+  }
+
+  fn process_gadt(
+    &mut self,
+    name: String,
+    params: Vec<(String, Kind)>,
+    constructors: Vec<(String, Vec<Type>, Type)>,
+  ) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for (p, _) in &params {
+      if !seen.insert(p.clone()) {
+        return Err(format!(
+          "Duplicate type parameter '{}' in type '{}'",
+          p, name
+        ));
+      }
+    }
+    let kind_env = params
+      .iter()
+      .fold(KindEnv::new(), |e, (p, k)| e.extend(p.clone(), k.clone()));
+    let bound: HashSet<String> = params.iter().map(|(p, _)| p.clone()).collect();
+    // Register the header first so recursive references resolve.
+    self.checker.registry.register(
+      name.clone(),
+      TypeDecl::Adt {
+        params: params.clone(),
+        constructors: vec![],
+      },
+    );
+    let resolved_ctors = constructors
+      .into_iter()
+      .map(|(cname, fields, ret)| {
+        let resolved_fields = fields
+          .into_iter()
+          .map(|f| {
+            let r = resolve_type(f, &bound);
+            self
+              .checker
+              .registry
+              .check_kind(&r, &Kind::Star, &kind_env)
+              .map_err(|e| format!("Constructor '{}' of type '{}': {}", cname, name, e))?;
+            Ok(r)
+          })
+          .collect::<Result<Vec<_>, String>>()?;
+        let resolved_ret = resolve_type(ret, &bound);
+        self
+          .checker
+          .registry
+          .check_kind(&resolved_ret, &Kind::Star, &kind_env)
+          .map_err(|e| {
+            format!(
+              "Return type of constructor '{}' of type '{}': {}",
+              cname, name, e
+            )
+          })?;
+        Ok((cname, resolved_fields, resolved_ret))
+      })
+      .collect::<Result<Vec<_>, String>>()?;
+    // Registry keeps fields for exhaustiveness; refined returns live in the env ctor types.
+    self.checker.registry.register(
+      name.clone(),
+      TypeDecl::Adt {
+        params: params.clone(),
+        constructors: resolved_ctors
+          .iter()
+          .map(|(n, f, _)| (n.clone(), f.clone()))
+          .collect(),
+      },
+    );
+    for (cname, fields, ret) in &resolved_ctors {
+      let ctor_type =
+        TypeRegistry::synthesize_constructor_type(&name, &params, fields, Some(ret.clone()));
+      self.checker.env.insert(cname.clone(), ctor_type);
+      self
+        .checker
+        .registry
+        .constructor_returns
+        .insert(cname.clone(), ret.clone());
+    }
     Ok(())
   }
 
@@ -4415,6 +4632,396 @@ mod adt_feature_tests {
     assert_eq!(
       i.type_of_name("MkB").unwrap(),
       Type::arrow(con("A"), con("B"))
+    );
+  }
+}
+#[cfg(test)]
+mod gadt_tests {
+  use super::*;
+  fn expr_gadt() -> Interpreter {
+    let mut i = Interpreter::new();
+    i.process(Statement::Gadt {
+      name: "Expr".into(),
+      params: vec![("a".into(), Kind::Star)],
+      constructors: vec![
+        (
+          "IntLit".into(),
+          vec![Type::int()],
+          Type::Con("Expr".into()).app(Type::int()),
+        ),
+        (
+          "BoolLit".into(),
+          vec![Type::bool()],
+          Type::Con("Expr".into()).app(Type::bool()),
+        ),
+      ],
+    })
+    .unwrap();
+    i
+  }
+  fn call(n: &str, args: Vec<Expr>) -> Expr {
+    Expr::Call {
+      callee: Box::new(Expr::Ident(n.into())),
+      type_args: vec![],
+      params: args,
+    }
+  }
+  fn int(n: i64) -> Expr {
+    Expr::Literal(Literal::Int(n))
+  }
+  #[test]
+  fn gadt_construction_refined_return() {
+    let i = expr_gadt();
+    assert_eq!(
+      i.type_of(&call("IntLit", vec![int(5)])).unwrap(),
+      Type::Con("Expr".into()).app(Type::int())
+    );
+    assert_eq!(
+      i.type_of(&call("BoolLit", vec![Expr::Literal(Literal::Bool(true))]))
+        .unwrap(),
+      Type::Con("Expr".into()).app(Type::bool())
+    );
+  }
+  #[test]
+  fn gadt_case_concrete_scrutinee() {
+    let i = expr_gadt();
+    let e = Expr::Case {
+      scrutinee: Box::new(call("IntLit", vec![int(5)])),
+      arms: vec![
+        (
+          Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+          Expr::Ident("n".into()),
+        ),
+        (
+          Pattern::Constructor("BoolLit".into(), vec![Pattern::Wildcard]),
+          int(0),
+        ),
+      ],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn gadt_incompatible_refinements_are_local() {
+    let i = expr_gadt();
+    // f = [a](e: Expr a): Int => case e of IntLit n -> n | BoolLit b -> 0
+    // IntLit refines a ~ Int, BoolLit refines a ~ Bool — locally, no global clash.
+    let f = Expr::Lambda {
+      type_params: vec!["a".into()],
+      params: vec![(
+        "e".into(),
+        Some(Type::Con("Expr".into()).app(Type::type_var("a"))),
+      )],
+      body: Box::new(Expr::Case {
+        scrutinee: Box::new(Expr::Ident("e".into())),
+        arms: vec![
+          (
+            Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+            Expr::Ident("n".into()),
+          ),
+          (
+            Pattern::Constructor("BoolLit".into(), vec![Pattern::Ident("b".into())]),
+            int(0),
+          ),
+        ],
+      }),
+      return_type: Some(Type::int()),
+    };
+    assert!(matches!(i.type_of(&f).unwrap(), Type::Forall(_, _, _)));
+  }
+  #[test]
+  fn gadt_wrong_field_type_fails() {
+    let i = expr_gadt();
+    assert!(
+      i.type_of(&call("IntLit", vec![Expr::Literal(Literal::Bool(true))]))
+        .is_err()
+    );
+  }
+  #[test]
+  fn gadt_non_exhaustive_fails() {
+    let mut i = expr_gadt();
+    i.process(Statement::LetIntrinsic {
+      name: "e".into(),
+      annotation: Type::Con("Expr".into()).app(Type::type_var("a")),
+    })
+    .unwrap();
+    let e = Expr::Case {
+      scrutinee: Box::new(Expr::Ident("e".into())),
+      arms: vec![(
+        Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+        Expr::Ident("n".into()),
+      )],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn gadt_impossible_constructor_unreachable() {
+    let i = expr_gadt();
+    // Scrutinee Expr Int: BoolLit is impossible, so IntLit alone is exhaustive.
+    let e = Expr::Case {
+      scrutinee: Box::new(call("IntLit", vec![int(5)])),
+      arms: vec![(
+        Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+        Expr::Ident("n".into()),
+      )],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn gadt_wildcard_arm_exhaustive() {
+    let i = expr_gadt();
+    let e = Expr::Case {
+      scrutinee: Box::new(call("IntLit", vec![int(5)])),
+      arms: vec![(Pattern::Wildcard, int(0))],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn gadt_pattern_arity_fails() {
+    let i = expr_gadt();
+    let e = Expr::Case {
+      scrutinee: Box::new(call("IntLit", vec![int(5)])),
+      arms: vec![
+        (
+          Pattern::Constructor(
+            "IntLit".into(),
+            vec![Pattern::Ident("n".into()), Pattern::Ident("m".into())],
+          ),
+          int(0),
+        ),
+        (Pattern::Wildcard, int(0)),
+      ],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn gadt_unknown_constructor_fails() {
+    let i = expr_gadt();
+    let e = Expr::Case {
+      scrutinee: Box::new(call("IntLit", vec![int(5)])),
+      arms: vec![
+        (Pattern::Constructor("Nope".into(), vec![]), int(0)),
+        (Pattern::Wildcard, int(0)),
+      ],
+    };
+    assert!(i.type_of(&e).is_err());
+  }
+  #[test]
+  fn gadt_duplicate_param_fails() {
+    let mut i = Interpreter::new();
+    let r = i.process(Statement::Gadt {
+      name: "Bad".into(),
+      params: vec![("a".into(), Kind::Star), ("a".into(), Kind::Star)],
+      constructors: vec![],
+    });
+    assert!(r.is_err());
+  }
+  #[test]
+  fn gadt_recursive_construction() {
+    let mut i = Interpreter::new();
+    let expr_int = Type::Con("Expr".into()).app(Type::int());
+    i.process(Statement::Gadt {
+      name: "Expr".into(),
+      params: vec![("a".into(), Kind::Star)],
+      constructors: vec![
+        ("IntLit".into(), vec![Type::int()], expr_int.clone()),
+        (
+          "Add".into(),
+          vec![expr_int.clone(), expr_int.clone()],
+          expr_int.clone(),
+        ),
+      ],
+    })
+    .unwrap();
+    let e = call(
+      "Add",
+      vec![call("IntLit", vec![int(1)]), call("IntLit", vec![int(2)])],
+    );
+    assert_eq!(i.type_of(&e).unwrap(), expr_int);
+  }
+  #[test]
+  fn gadt_polymorphic_constructor() {
+    let mut i = Interpreter::new();
+    i.process(Statement::Gadt {
+      name: "Box".into(),
+      params: vec![("a".into(), Kind::Star)],
+      constructors: vec![(
+        "MkBox".into(),
+        vec![Type::type_var("a")],
+        Type::Con("Box".into()).app(Type::type_var("a")),
+      )],
+    })
+    .unwrap();
+    assert_eq!(
+      i.type_of(&call("MkBox", vec![int(1)])).unwrap(),
+      Type::Con("Box".into()).app(Type::int())
+    );
+    assert_eq!(
+      i.type_of(&call("MkBox", vec![Expr::Literal(Literal::Bool(true))]))
+        .unwrap(),
+      Type::Con("Box".into()).app(Type::bool())
+    );
+  }
+  #[test]
+  fn gadt_nested_constructor_pattern() {
+    let mut i = Interpreter::new();
+    let expr_int = Type::Con("Expr".into()).app(Type::int());
+    i.process(Statement::Gadt {
+      name: "Expr".into(),
+      params: vec![("a".into(), Kind::Star)],
+      constructors: vec![
+        ("IntLit".into(), vec![Type::int()], expr_int.clone()),
+        (
+          "Add".into(),
+          vec![expr_int.clone(), expr_int.clone()],
+          expr_int.clone(),
+        ),
+      ],
+    })
+    .unwrap();
+    let e = Expr::Case {
+      scrutinee: Box::new(call(
+        "Add",
+        vec![call("IntLit", vec![int(1)]), call("IntLit", vec![int(2)])],
+      )),
+      arms: vec![
+        (
+          Pattern::Constructor(
+            "Add".into(),
+            vec![
+              Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("x".into())]),
+              Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("y".into())]),
+            ],
+          ),
+          Expr::Ident("x".into()),
+        ),
+        (Pattern::Wildcard, int(0)),
+      ],
+    };
+    assert_eq!(i.type_of(&e).unwrap(), Type::int());
+  }
+  #[test]
+  fn gadt_return_kind_fails() {
+    let mut i = Interpreter::new();
+    i.process(Statement::Type {
+      name: "Maybe".into(),
+      params: vec![("a".into(), Kind::Star)],
+      annotation: None,
+      constructors: vec![],
+    })
+    .unwrap();
+    // Maybe : * → *, cannot be a constructor return (must be *).
+    let r = i.process(Statement::Gadt {
+      name: "Bad".into(),
+      params: vec![],
+      constructors: vec![("MkBad".into(), vec![], Type::Con("Maybe".into()))],
+    });
+    assert!(r.is_err());
+  }
+  #[test]
+  fn gadt_polymorphic_eval() {
+    let i = expr_gadt();
+    // eval = [a](e: Expr a): a => case e of IntLit n -> n | BoolLit b -> b
+    let eval = Expr::Lambda {
+      type_params: vec!["a".into()],
+      params: vec![(
+        "e".into(),
+        Some(Type::Con("Expr".into()).app(Type::type_var("a"))),
+      )],
+      body: Box::new(Expr::Case {
+        scrutinee: Box::new(Expr::Ident("e".into())),
+        arms: vec![
+          (
+            Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+            Expr::Ident("n".into()),
+          ),
+          (
+            Pattern::Constructor("BoolLit".into(), vec![Pattern::Ident("b".into())]),
+            Expr::Ident("b".into()),
+          ),
+        ],
+      }),
+      return_type: Some(Type::type_var("a")),
+    };
+    assert_eq!(
+      i.type_of(&eval).unwrap(),
+      Type::Forall(
+        "a".into(),
+        Kind::Star,
+        Box::new(Type::Arrow(
+          Box::new(Type::Con("Expr".into()).app(Type::type_var("a"))),
+          Box::new(Type::type_var("a")),
+        )),
+      )
+    );
+  }
+  #[test]
+  fn gadt_polymorphic_eval_wrong_arm_fails() {
+    let i = expr_gadt();
+    // IntLit refines a ~ Int, so returning Bool in that arm must fail.
+    let eval = Expr::Lambda {
+      type_params: vec!["a".into()],
+      params: vec![(
+        "e".into(),
+        Some(Type::Con("Expr".into()).app(Type::type_var("a"))),
+      )],
+      body: Box::new(Expr::Case {
+        scrutinee: Box::new(Expr::Ident("e".into())),
+        arms: vec![
+          (
+            Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+            Expr::Literal(Literal::Bool(true)),
+          ),
+          (
+            Pattern::Constructor("BoolLit".into(), vec![Pattern::Ident("b".into())]),
+            Expr::Ident("b".into()),
+          ),
+        ],
+      }),
+      return_type: Some(Type::type_var("a")),
+    };
+    assert!(i.type_of(&eval).is_err());
+  }
+  #[test]
+  fn gadt_polymorphic_eval_call() {
+    let mut i = expr_gadt();
+    i.process(Statement::Let {
+      name: "eval".into(),
+      annotation: None,
+      value: Expr::Lambda {
+        type_params: vec!["a".into()],
+        params: vec![(
+          "e".into(),
+          Some(Type::Con("Expr".into()).app(Type::type_var("a"))),
+        )],
+        body: Box::new(Expr::Case {
+          scrutinee: Box::new(Expr::Ident("e".into())),
+          arms: vec![
+            (
+              Pattern::Constructor("IntLit".into(), vec![Pattern::Ident("n".into())]),
+              Expr::Ident("n".into()),
+            ),
+            (
+              Pattern::Constructor("BoolLit".into(), vec![Pattern::Ident("b".into())]),
+              Expr::Ident("b".into()),
+            ),
+          ],
+        }),
+        return_type: Some(Type::type_var("a")),
+      },
+    })
+    .unwrap();
+    assert_eq!(
+      i.type_of(&call("eval", vec![call("IntLit", vec![int(5)])]))
+        .unwrap(),
+      Type::int()
+    );
+    assert_eq!(
+      i.type_of(&call(
+        "eval",
+        vec![call("BoolLit", vec![Expr::Literal(Literal::Bool(true))])]
+      ))
+      .unwrap(),
+      Type::bool()
     );
   }
 }
