@@ -20,6 +20,7 @@ use crate::{
   typechecker::{Interpreter, Statement, Type},
   utils::to_checked_stmt,
 };
+
 pub fn parse_code(code: &str) -> Result<Vec<Result<Stmt, ParseError>>, String> {
   let code = Preprocessor::process(code).map_err(|err| err.to_string())?;
   let mut error = None;
