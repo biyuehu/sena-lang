@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "playground", "core", "sena-types"]
+members = [".", "playground", "core"]
 
 [workspace.package]
 version = "0.0.1"
@@ -29,4 +29,3 @@ debug = false
 [dependencies]
 sena-core = { path = "core" }
 clap = { version = "4.5.40", features = ["derive"] }
-sena-types = { path = "sena-types" }

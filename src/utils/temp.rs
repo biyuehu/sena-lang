@@ -2,7 +2,7 @@ use sena_core::parser::ast::{
   Expr as OldExpr, Literal as OldLiteral, Stmt, TypeExpr, TypeVariant, TypeVariantFields,
   UnsafeProgram,
 };
-use sena_types::{self, Kind, Type};
+use sena_core::typechecker::{self as sena_types, Kind, Type};
 
 // ── TypeExpr → sena_types::Type ──────────────────────────────────────────────────────
 // 按你实际的 TypeExpr 结构填充，这里按常见形式猜

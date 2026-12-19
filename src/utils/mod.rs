@@ -1,5 +1,5 @@
 use crate::utils::temp::convert_program;
-use sena_types::{Interpreter, Type};
+use sena_core::typechecker::{Interpreter, Type};
 use std::fmt::Display;
 mod temp;
 pub enum RunningMode {

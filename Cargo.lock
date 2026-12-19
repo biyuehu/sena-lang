@@ -1458,15 +1458,10 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "sena-core",
- "sena-types",
 ]
 
 [[package]]
 name = "sena-core"
-version = "0.0.1"
-
-[[package]]
-name = "sena-types"
 version = "0.0.1"
 
 [[package]]

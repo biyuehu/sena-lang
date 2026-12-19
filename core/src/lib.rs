@@ -6,4 +6,5 @@ pub mod parser;
 pub mod pipeline;
 pub mod preprocessor;
 pub mod transpiler;
+pub mod typechecker;
 pub mod utils;

@@ -7,7 +7,7 @@ use sena_core::lexer::Lexer;
 use sena_core::pipeline::{
   eval_code, get_checked_ast, parse_code, transpile_code, unsafe_eval_code,
 };
-use sena_types::Interpreter;
+use sena_core::typechecker::Interpreter;
 use std::fs;
 use std::path::PathBuf;
 
