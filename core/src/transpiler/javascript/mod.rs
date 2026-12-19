@@ -1,3 +1,5 @@
+pub mod canonical;
+
 use super::traits::*;
 use crate::checker::ast::*;
 use crate::checker::object::TypeObject;
